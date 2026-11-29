@@ -161,10 +161,16 @@ impl Connection for BluestConnection {
     fn disconnect(&mut self) -> Operation<'_, ()> {
         Box::pin(async move {
             if let Some(device) = &self.device {
-                self.adapter
-                    .disconnect_device(device)
-                    .await
-                    .map_err(|e| backend("disconnect", e))?;
+                // CoreBluetooth sends no disconnect callback for a peripheral that is already
+                // gone, so cancelling it would wait forever. Skip the call in that case.
+                if device.is_connected().await {
+                    let result = self
+                        .adapter
+                        .disconnect_device(device)
+                        .await
+                        .map_err(|e| backend("disconnect", e));
+                    already_disconnected_is_success(result)?;
+                }
                 self.device = None;
                 self.lease = None;
             }
@@ -235,6 +241,16 @@ impl Characteristic for BluestCharacteristic {
     }
 }
 
+/// A device that dropped the link between the connection check and the cancel call has
+/// reached the state disconnect asks for; report that as success. A disconnect that never
+/// gets a callback still ends at the caller's deadline.
+fn already_disconnected_is_success(result: Result<()>) -> Result<()> {
+    match result {
+        Err(error) if error.kind == ErrorKind::Disconnected => Ok(()),
+        other => other,
+    }
+}
+
 fn backend(context: &str, error: bluest::Error) -> Error {
     use bluest::error::ErrorKind as Native;
     let kind = match error.kind() {
@@ -249,4 +265,24 @@ fn backend(context: &str, error: bluest::Error) -> Error {
         _ => ErrorKind::Backend,
     };
     Error::new(kind, context).with_source(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_disconnected_errors_count_as_a_completed_disconnect() {
+        assert!(already_disconnected_is_success(Ok(())).is_ok());
+        let gone = Error::new(ErrorKind::Disconnected, "device isn't connected");
+        assert!(already_disconnected_is_success(Err(gone)).is_ok());
+        for kind in [
+            ErrorKind::Timeout,
+            ErrorKind::Backend,
+            ErrorKind::Unavailable,
+        ] {
+            let error = already_disconnected_is_success(Err(Error::new(kind, "x"))).unwrap_err();
+            assert_eq!(error.kind, kind);
+        }
+    }
 }
