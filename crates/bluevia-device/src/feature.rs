@@ -94,9 +94,13 @@ pub struct BatteryComponent {
     pub id: Option<u8>,
     /// Meaning of `id`, when known.
     pub name: Option<&'static str>,
+    /// The level as reported; meaningless when `known` is false.
     pub percent: u8,
     /// `None` when the source does not report charging.
     pub charging: Option<bool>,
+    /// False when the device reports this part's level as unknown, such as the OPO case
+    /// while no bud is in it (it then reports 0).
+    pub known: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

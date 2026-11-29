@@ -1929,7 +1929,8 @@ async fn battery_text_names_opo_components() {
     render::outcome(&mut out, &mut Vec::new(), Format::Text, "bluest", &outcome).unwrap();
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "Device   dev\nSource   OPO protocol (OnePlus/OPPO)\nLeft     100%\nRight    100%\nCase     0%\n"
+        // Captured with both buds out of the case: the case reports 0, meaning unknown.
+        "Device   dev\nSource   OPO protocol (OnePlus/OPPO)\nLeft     100%\nRight    100%\nCase     unknown (no bud in the case)\n"
     );
 }
 
@@ -2570,6 +2571,7 @@ fn sony_battery_renders_text_and_json() {
         name: Some(name),
         percent,
         charging: Some(charging),
+        known: true,
     };
     let outcome = Outcome::Battery {
         device: sony_headphone(),
@@ -2825,4 +2827,104 @@ async fn an_opo_handle_keeps_one_session_and_records_pushes() {
             h(Q40)
         ]
     );
+}
+
+fn nord_parts(case_percent: u8, case_known: bool) -> bluevia_device::feature::BatteryStatus {
+    use bluevia_device::feature::{BatteryComponent, BatteryStatus, Protocol};
+    let part = |id, name, percent, known| BatteryComponent {
+        id: Some(id),
+        name: Some(name),
+        percent,
+        charging: Some(false),
+        known,
+    };
+    BatteryStatus {
+        protocol: Protocol::Opo,
+        components: vec![
+            part(1, "left", 100, true),
+            part(2, "right", 100, true),
+            part(3, "case", case_percent, case_known),
+        ],
+        raw: Vec::new(),
+    }
+}
+
+#[test]
+fn an_unknown_case_level_is_shown_as_unknown() {
+    let outcome = Outcome::Battery {
+        device: crate::commands::Peer::Ble(Box::new(advertised("dev").advertisement)),
+        report: nord_parts(0, false),
+        cleanup_error: None,
+    };
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Text, "bluest", &outcome).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.ends_with("Case     unknown (no bud in the case)\n"),
+        "{text}"
+    );
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "bluest", &outcome).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["components"][2]["percent"], 0);
+    assert_eq!(json["components"][2]["known"], false);
+    assert_eq!(json["components"][0]["known"], true);
+}
+
+#[test]
+fn monitor_shows_the_last_known_case_level_as_earlier() {
+    use bluevia_device::{DeviceState, LastKnown, Observed, Origin};
+    let mut state = DeviceState {
+        battery: Some(Observed {
+            value: nord_parts(0, false),
+            origin: Origin::Report,
+            at: Duration::from_secs(9),
+        }),
+        ..DeviceState::default()
+    };
+    let line = |state: &DeviceState| {
+        let mut out = Vec::new();
+        render::monitor_event(
+            &mut out,
+            &mut Vec::new(),
+            Format::Text,
+            "bluest",
+            &crate::monitor::MonitorEvent::State {
+                elapsed: Duration::ZERO,
+                state,
+            },
+        )
+        .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert!(line(&state).contains("case ? [report]"), "{}", line(&state));
+    state.battery_last_known.push(LastKnown {
+        id: Some(3),
+        name: Some("case"),
+        percent: 80,
+        at: Duration::from_secs(2),
+    });
+    assert!(
+        line(&state).contains("case 80% (earlier) [report]"),
+        "{}",
+        line(&state)
+    );
+
+    let mut out = Vec::new();
+    render::monitor_event(
+        &mut out,
+        &mut Vec::new(),
+        Format::Ndjson,
+        "bluest",
+        &crate::monitor::MonitorEvent::State {
+            elapsed: Duration::ZERO,
+            state: &state,
+        },
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let case = &json["battery"]["components"][2];
+    assert_eq!(case["known"], false);
+    assert_eq!(case["last_known"]["percent"], 80);
+    assert_eq!(case["last_known"]["at_ms"], 2000);
 }

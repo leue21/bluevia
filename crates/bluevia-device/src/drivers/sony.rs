@@ -214,6 +214,7 @@ fn battery_status(levels: &[bluevia_sony::BatteryLevel], raw: Vec<u8>) -> Batter
                 name: Some(level.component.name()),
                 percent: level.percent,
                 charging: Some(level.charging),
+                known: true,
             })
             .collect(),
         raw,

@@ -227,7 +227,13 @@ fn answer(query: Option<Query>, response: Response) -> Result<Answer> {
     })
 }
 
+/// The case component (*observed* on Nord Buds 4).
+const CASE: u8 = 3;
+
 fn battery_status(levels: &[opo::BatteryLevel], raw: Vec<u8>) -> BatteryStatus {
+    // The case reports its level only while a bud sits in it and charges; otherwise it
+    // reports 0, which means unknown (observed on Nord Buds 4).
+    let bud_in_case = levels.iter().any(|l| l.component != CASE && l.charging);
     BatteryStatus {
         protocol: Protocol::Opo,
         components: levels
@@ -237,6 +243,7 @@ fn battery_status(levels: &[opo::BatteryLevel], raw: Vec<u8>) -> BatteryStatus {
                 name: level.name(),
                 percent: level.percent,
                 charging: Some(level.charging),
+                known: !(level.component == CASE && level.percent == 0 && !bud_in_case),
             })
             .collect(),
         raw,
@@ -251,6 +258,49 @@ fn to_error(error: SessionError, limit: Duration) -> Error {
         ),
         SessionError::Busy => Error::new(ErrorKind::Busy, error.to_string()),
         other => Error::new(ErrorKind::Backend, other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    fn level(component: u8, percent: u8, charging: bool) -> opo::BatteryLevel {
+        opo::BatteryLevel {
+            component,
+            percent,
+            charging,
+        }
+    }
+
+    #[test]
+    fn the_case_is_unknown_only_while_no_bud_is_in_it() {
+        // Nord Buds 4, both buds out: the case reports 0.
+        let out = battery_status(
+            &[
+                level(1, 100, false),
+                level(2, 100, false),
+                level(3, 0, false),
+            ],
+            Vec::new(),
+        );
+        assert_eq!(
+            out.components.iter().map(|c| c.known).collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        // The left bud in the case: the case reports its real level.
+        let left_in = battery_status(
+            &[
+                level(1, 100, true),
+                level(2, 100, false),
+                level(3, 80, false),
+            ],
+            Vec::new(),
+        );
+        assert!(left_in.components.iter().all(|c| c.known));
+        // A bud reporting 0 stays a known 0.
+        let empty_bud = battery_status(&[level(1, 0, false)], Vec::new());
+        assert!(empty_bud.components[0].known);
     }
 }
 

@@ -45,7 +45,8 @@ final class AppModel: ObservableObject {
 
     /// The menu-bar title: the lowest battery level of the open device, if known.
     var batteryTitle: String? {
-        guard let parts = state?.battery?.value.parts, !parts.isEmpty else { return nil }
+        // Only levels the device reports as known (an empty-looking case is not).
+        guard let parts = state?.battery?.value.parts.filter(\.known), !parts.isEmpty else { return nil }
         let lowest = parts.map(\.percent).min() ?? 0
         return "\(lowest)%"
     }

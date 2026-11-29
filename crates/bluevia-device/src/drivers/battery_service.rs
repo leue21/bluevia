@@ -49,6 +49,7 @@ impl Driver for BatteryServiceDriver {
                     name: None,
                     percent,
                     charging: None,
+                    known: true,
                 }],
                 raw,
             })

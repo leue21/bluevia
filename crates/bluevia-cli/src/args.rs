@@ -514,7 +514,8 @@ device offers:
                     battery query) without response and waits for the reply to
                     each; no settings are changed. Observed on OnePlus Nord
                     Buds 4: components 1/2/3 are left/right/case. The case
-                    reports 0% while the buds are out of it, meaning unknown.
+                    reports 0% while the buds are out of it, meaning unknown;
+                    it is shown as unknown.
                     A bud in the case is shown as (charging).
   Battery Service   Standard service 180f: reads Battery Level (2a19).
   Sony (macOS)      With a paired device's Bluetooth address as DEVICE_ID (see

@@ -150,7 +150,10 @@ both inside the open case, and only the left bud inside:
 - Component 1 is the left bud, 2 the right bud, 3 the case. With only the left
   bud in the case, only component 1 reported charging. The case reports a real
   level only while the buds are in it; its `0 %` while they are out means
-  unknown, not empty.
+  unknown, not empty. bluevia shows it as unknown (`"known": false` in JSON,
+  the raw `0` kept in `percent`); `monitor` and the macOS app show the last
+  known case level instead, marked "earlier", once a bud has been in the case
+  while they ran.
 - A level byte's top bit means charging, per bud: `0xe4` (charging, 100 %) while
   that bud is in the case, `0x64` (100 %) while it is out.
 

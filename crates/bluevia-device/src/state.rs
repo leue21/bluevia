@@ -36,6 +36,17 @@ pub struct Observed<T> {
     pub at: Duration,
 }
 
+/// The last known level of one battery part, kept while the part reports unknown (such as
+/// the case once both buds are out of it). Held in memory only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastKnown {
+    pub id: Option<u8>,
+    pub name: Option<&'static str>,
+    pub percent: u8,
+    /// When that level was reported, on the handle's timer.
+    pub at: Duration,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceState {
     pub connection: Connection,
@@ -43,6 +54,8 @@ pub struct DeviceState {
     pub driver: Option<&'static str>,
     pub capabilities: Capabilities,
     pub battery: Option<Observed<BatteryStatus>>,
+    /// The last known level of each battery part that reported one.
+    pub battery_last_known: Vec<LastKnown>,
     pub noise: Option<Observed<ReportedMode>>,
     pub gestures: Option<Observed<GestureTable>>,
 }
@@ -54,6 +67,7 @@ impl Default for DeviceState {
             driver: None,
             capabilities: Capabilities::default(),
             battery: None,
+            battery_last_known: Vec::new(),
             noise: None,
             gestures: None,
         }
@@ -61,10 +75,37 @@ impl Default for DeviceState {
 }
 
 impl DeviceState {
+    /// The last known level of `id`/`name`, if the part ever reported one.
+    pub fn last_known(&self, id: Option<u8>, name: Option<&str>) -> Option<&LastKnown> {
+        self.battery_last_known
+            .iter()
+            .find(|k| k.id == id && k.name == name)
+    }
+
+    fn remember(&mut self, status: &BatteryStatus, at: Duration) {
+        for part in status.components.iter().filter(|c| c.known) {
+            let entry = LastKnown {
+                id: part.id,
+                name: part.name,
+                percent: part.percent,
+                at,
+            };
+            match self
+                .battery_last_known
+                .iter_mut()
+                .find(|k| k.id == part.id && k.name == part.name)
+            {
+                Some(known) => *known = entry,
+                None => self.battery_last_known.push(entry),
+            }
+        }
+    }
+
     pub(crate) fn apply_answer(&mut self, answer: &Answer, at: Duration) {
         let origin = Origin::Reply;
         match answer {
             Answer::Battery(status) => {
+                self.remember(status, at);
                 self.battery = Some(Observed {
                     value: status.clone(),
                     origin,
@@ -92,6 +133,7 @@ impl DeviceState {
         let origin = Origin::Report;
         match report {
             Report::Battery(status) => {
+                self.remember(&status, at);
                 self.battery = Some(Observed {
                     value: status,
                     origin,
@@ -251,6 +293,31 @@ mod tests {
         assert_eq!(poll_once(subscription.changed()), Poll::Ready(None));
         // A late subscriber ends at once.
         assert_eq!(poll_once(shared.subscribe().changed()), Poll::Ready(None));
+    }
+
+    #[test]
+    fn an_unknown_case_level_keeps_the_last_known_one() {
+        use crate::feature::BatteryComponent;
+        let case = |percent, known| BatteryStatus {
+            protocol: Protocol::Opo,
+            components: vec![BatteryComponent {
+                id: Some(3),
+                name: Some("case"),
+                percent,
+                charging: Some(false),
+                known,
+            }],
+            raw: Vec::new(),
+        };
+        let mut state = DeviceState::default();
+        state.apply_report(Report::Battery(case(0, false)), Duration::from_secs(1));
+        assert_eq!(state.last_known(Some(3), Some("case")), None);
+        state.apply_report(Report::Battery(case(80, true)), Duration::from_secs(2));
+        // Both buds taken out: the case turns unknown, its last level stays.
+        state.apply_report(Report::Battery(case(0, false)), Duration::from_secs(3));
+        let known = state.last_known(Some(3), Some("case")).unwrap();
+        assert_eq!((known.percent, known.at), (80, Duration::from_secs(2)));
+        assert!(!state.battery.unwrap().value.components[0].known);
     }
 
     #[test]

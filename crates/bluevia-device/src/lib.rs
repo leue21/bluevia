@@ -17,7 +17,7 @@ pub mod state;
 pub mod time;
 
 pub use handle::{DeviceHandle, Driving, open_classic, open_gatt};
-pub use state::{DeviceState, Observed, Origin, Subscription};
+pub use state::{DeviceState, LastKnown, Observed, Origin, Subscription};
 
 use bluevia_core::*;
 use feature::{BatteryStatus, Feature, GestureTable, NoiseMode, NoiseStatus};

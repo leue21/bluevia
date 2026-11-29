@@ -92,9 +92,18 @@ struct DeviceView: View {
                 HStack(spacing: 14) {
                     ForEach(Array(battery.value.parts.enumerated()), id: \.offset) { _, part in
                         VStack {
-                            Text("\(part.percent)%").font(.body.monospacedDigit())
+                            Text(level(part))
+                                .font(.body.monospacedDigit())
+                                .foregroundStyle(part.known ? .primary : .secondary)
                             Text(part.name?.capitalized ?? "Battery").font(.caption2).foregroundStyle(.secondary)
+                            if !part.known {
+                                // The case reports its level only while a bud is in it.
+                                Text(part.lastKnownPercent == nil ? "unknown" : "earlier")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                            }
                         }
+                        .help(part.known ? "" : "Known only while a bud is in the case")
                         .overlay(alignment: .topTrailing) {
                             if part.charging == true {
                                 Image(systemName: "bolt.fill").font(.caption2).offset(x: 8, y: -2)
@@ -120,6 +129,13 @@ struct DeviceView: View {
                 }
             }
         }
+    }
+
+    /// The level, the last known level of an unknown part, or a dash.
+    private func level(_ part: BatteryPart) -> String {
+        if part.known { return "\(part.percent)%" }
+        if let earlier = part.lastKnownPercent { return "\(earlier)%" }
+        return "–"
     }
 
     private var linkText: String {

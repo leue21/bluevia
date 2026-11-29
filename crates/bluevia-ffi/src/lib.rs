@@ -174,9 +174,17 @@ impl From<Origin> for ValueOrigin {
 pub struct BatteryPart {
     /// `left`, `right`, `case` or `battery`, when known.
     pub name: Option<String>,
+    /// The reported level; meaningless when `known` is false.
     pub percent: u8,
     /// `None` when the source does not report charging.
     pub charging: Option<bool>,
+    /// False when the device reports the level as unknown (an OnePlus/OPPO case while
+    /// no bud is in it).
+    pub known: bool,
+    /// For an unknown part in a [`State`]: the last level it reported while this app ran,
+    /// and when (milliseconds since the device was opened).
+    pub last_known_percent: Option<u8>,
+    pub last_known_at_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -197,6 +205,9 @@ impl From<&feature::BatteryStatus> for Battery {
                     name: c.name.map(str::to_owned),
                     percent: c.percent,
                     charging: c.charging,
+                    known: c.known,
+                    last_known_percent: None,
+                    last_known_at_ms: None,
                 })
                 .collect(),
         }
@@ -298,10 +309,21 @@ impl From<&DeviceState> for State {
                 .collect(),
             model: state.capabilities.model.clone(),
             firmware: state.capabilities.firmware.clone(),
-            battery: state.battery.as_ref().map(|b| TimedBattery {
-                value: (&b.value).into(),
-                origin: b.origin.into(),
-                at_ms: millis(b.at),
+            battery: state.battery.as_ref().map(|b| {
+                let mut value: Battery = (&b.value).into();
+                for (part, component) in value.parts.iter_mut().zip(&b.value.components) {
+                    if !component.known
+                        && let Some(known) = state.last_known(component.id, component.name)
+                    {
+                        part.last_known_percent = Some(known.percent);
+                        part.last_known_at_ms = Some(millis(known.at));
+                    }
+                }
+                TimedBattery {
+                    value,
+                    origin: b.origin.into(),
+                    at_ms: millis(b.at),
+                }
             }),
             noise: state.noise.as_ref().map(|n| TimedNoise {
                 value: (&n.value).into(),

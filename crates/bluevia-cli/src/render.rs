@@ -148,6 +148,10 @@ pub fn outcome(
                         (None, Some(id)) => format!("Part {id}"),
                         (None, None) => "Battery".to_owned(),
                     };
+                    if !component.known {
+                        writeln!(out, "{label:<8} unknown (no bud in the case)")?;
+                        continue;
+                    }
                     let charging = if component.charging == Some(true) {
                         " (charging)"
                     } else {
@@ -270,6 +274,7 @@ pub fn outcome(
                         "name": c.name,
                         "percent": c.percent,
                         "charging": c.charging,
+                        "known": c.known,
                     })
                 })
                 .collect::<Vec<_>>(),
@@ -492,10 +497,18 @@ fn state_text(state: &bluevia_device::DeviceState) -> String {
             .iter()
             .map(|c| {
                 let charging = if c.charging == Some(true) { "+" } else { "" };
+                let level = if c.known {
+                    format!("{}%{charging}", c.percent)
+                } else {
+                    match state.last_known(c.id, c.name) {
+                        Some(known) => format!("{}% (earlier)", known.percent),
+                        None => "?".to_owned(),
+                    }
+                };
                 match (c.name, c.id) {
-                    (Some(name), _) => format!("{name} {}%{charging}", c.percent),
-                    (None, Some(id)) => format!("part {id} {}%{charging}", c.percent),
-                    (None, None) => format!("{}%{charging}", c.percent),
+                    (Some(name), _) => format!("{name} {level}"),
+                    (None, Some(id)) => format!("part {id} {level}"),
+                    (None, None) => level,
                 }
             })
             .collect();
@@ -537,6 +550,11 @@ fn state_json(state: &bluevia_device::DeviceState) -> serde_json::Value {
                 "name": c.name,
                 "percent": c.percent,
                 "charging": c.charging,
+                "known": c.known,
+                "last_known": (!c.known).then(|| state.last_known(c.id, c.name)).flatten().map(|k| json!({
+                    "percent": k.percent,
+                    "at_ms": k.at.as_millis() as u64,
+                })),
             })).collect::<Vec<_>>(),
             "origin": origin_code(b.origin),
             "at_ms": b.at.as_millis() as u64,
