@@ -32,6 +32,9 @@ pub const MAX_RESENDS: u8 = 10;
 /// Pause after a noise change's acknowledgement before reading the mode back, unless the
 /// device reports the new mode first.
 pub const VERIFY_DELAY: Duration = Duration::from_secs(1);
+/// Wait for the model name and firmware version, which are optional: without a reply the
+/// session goes on without them, as Open Sound Connect (MIT) does.
+pub const OPTIONAL_REPLY_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
@@ -46,8 +49,9 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
     pub protocol: ProtocolInfo,
-    pub model: String,
-    pub firmware: String,
+    /// `None` when the device did not answer in time.
+    pub model: Option<String>,
+    pub firmware: Option<String>,
     pub functions: Vec<Function>,
 }
 
@@ -254,7 +258,7 @@ impl Session {
         for frame in self.reassembler.feed(bytes).into_iter().flatten() {
             match frame.data_type {
                 DataType::Ack => self.on_ack(frame.sequence, now),
-                DataType::Table1 | DataType::Table2 => {
+                DataType::Table1 | DataType::Table2 | DataType::Other(_) => {
                     actions.push(Action::Send(Frame::ack_for(frame.sequence).encode()));
                     if self.last_received == Some(frame.sequence) {
                         continue;
@@ -306,6 +310,12 @@ impl Session {
                     now,
                 )
             }
+            (Some(deadline), Some(Step::Model)) if now >= deadline => {
+                self.send(Step::Firmware, FIRMWARE_REQUEST.to_vec(), now)
+            }
+            (Some(deadline), Some(Step::Firmware)) if now >= deadline => {
+                self.send(Step::Functions, FUNCTIONS_REQUEST.to_vec(), now)
+            }
             (Some(deadline), Some(step)) if now >= deadline => {
                 self.finish(Err(SessionError::Timeout { what: step.what() }))
             }
@@ -324,7 +334,11 @@ impl Session {
         }
         self.in_flight = None;
         self.sequence = sequence;
-        self.deadline = Some(now + self.reply_limit);
+        let limit = match self.step {
+            Some(Step::Model | Step::Firmware) => self.reply_limit.min(OPTIONAL_REPLY_LIMIT),
+            _ => self.reply_limit,
+        };
+        self.deadline = Some(now + limit);
         if let Some(Step::SetAck { .. }) = self.step
             && let Some(Step::SetAck { target, previous }) = self.step.take()
         {
@@ -466,8 +480,8 @@ impl Session {
                     Ok(functions) => {
                         self.info = Some(DeviceInfo {
                             protocol,
-                            model: connecting.model.unwrap_or_default(),
-                            firmware: connecting.firmware.unwrap_or_default(),
+                            model: connecting.model,
+                            firmware: connecting.firmware,
                             functions,
                         });
                         self.begin(now)
@@ -656,8 +670,8 @@ mod tests {
             panic!("expected info, got {last:?}");
         };
         assert_eq!(info.protocol.set, TableSet::Two);
-        assert_eq!(info.model, "WH-1000XM5");
-        assert_eq!(info.firmware, "2.1.0");
+        assert_eq!(info.model.as_deref(), Some("WH-1000XM5"));
+        assert_eq!(info.firmware.as_deref(), Some("2.1.0"));
         assert_eq!(info.functions.len(), 2);
         assert_eq!(session.info(), Some(info));
     }
@@ -718,6 +732,50 @@ mod tests {
         let mut session = Session::new(LIMIT);
         let actions = session.on_bytes(&msg(1, "25 01 50 00 50 00"), at(0));
         assert_eq!(actions, [Action::Send(ack(0))]);
+        // Messages of other types are acknowledged too, and otherwise ignored.
+        let other = Frame::new(DataType::Other(0x1c), 0, h("01 02")).encode();
+        assert_eq!(session.on_bytes(&other, at(10)), [Action::Send(ack(1))]);
+    }
+
+    #[test]
+    fn model_and_firmware_are_optional() {
+        let mut session = Session::new(LIMIT);
+        session.request(Request::Info, at(0));
+        session.on_bytes(&ack(1), at(5));
+        session.on_bytes(&msg(0, "01 00 03 00 00 00 00 00"), at(10));
+        // The model request is acknowledged but never answered.
+        assert_eq!(
+            session.on_bytes(&ack(0), at(20)),
+            [Action::WakeAt(at(2020))]
+        );
+        assert_eq!(sends(&session.on_time(at(2020))), [msg(0, "04 02")]);
+        session.on_bytes(&ack(1), at(2030));
+        assert_eq!(sends(&session.on_time(at(4030))), [msg(1, "06 00")]);
+        session.on_bytes(&ack(0), at(4040));
+        let finished = session.on_bytes(&msg(1, "07 00 01 21 10"), at(4050));
+        let Some(Ok(Response::Info(info))) = done(&finished) else {
+            panic!("expected info, got {finished:?}");
+        };
+        assert_eq!(
+            (info.model.as_deref(), info.firmware.as_deref()),
+            (None, None)
+        );
+        // The support functions stay required.
+        let mut session = Session::new(LIMIT);
+        session.request(Request::Battery, at(0));
+        session.on_bytes(&ack(1), at(5));
+        session.on_bytes(&msg(0, "01 00 03 00 00 00 00 00"), at(10));
+        session.on_bytes(&ack(0), at(20));
+        session.on_time(at(2020));
+        session.on_bytes(&ack(1), at(2030));
+        session.on_time(at(4030));
+        session.on_bytes(&ack(0), at(4040));
+        assert_eq!(
+            done(&session.on_time(at(9040))),
+            Some(&Err(SessionError::Timeout {
+                what: "support function"
+            }))
+        );
     }
 
     #[test]

@@ -147,6 +147,8 @@ or catalog. Using the catalog itself would require a separate licensing decision
 
 [Inspected source](https://github.com/rolottr/open-sound-connect/blob/9adeafc2b7391c88d8be2d196271a7f9431b3c89/Sources/SoundConnect/Transport/RFCOMMTransport.swift). Native Swift RFCOMM implementation with bounded SDP/open operations, one-shot completion and ignored late callbacks. Useful lifecycle reference for macOS Classic; frontend and commercial distribution are outside the first Bluevia milestone.
 
+Sony protocol cross-check (2026-11-29, same revision; facts only, no code copied): its framing, checksum, escaping, sequence and acknowledgement rules (one message in flight, the acknowledgement carries the other number and becomes the next one), the set 2 battery types and the set 2 noise layouts for types 17, 19 and 22 agree with `bluevia-sony`. Adopted from it: frames of other data types are acknowledged and ignored instead of rejected; set 2 noise control prefers function `6D` (type 19), then `6B` (17); the model name and firmware replies are optional (2 s). Not adopted: its acknowledgement timing (1 s, 4 attempts); `bluevia-sony` keeps Sony's app's 750 ms and 10 resends from PairFree's notes, and keeps duplicate detection, which it does not do. Caution: its set 2 driver says it is not hardware-verified in that project (layouts from the MIT libmdr), although the README lists the WH-1000XM5 as tested.
+
 ## What this changes from the earlier discussion
 
 - BLE and RFCOMM must remain distinct. Existing applications demonstrate both; a universal BLE wrapper cannot make every headphone controllable.

@@ -5,8 +5,12 @@
 //! follow the protocol facts documented by PairFree (GPL-3.0,
 //! github.com/Omega-Destroyer/PairFree, commit 643a992a3025, `docs/sony/PROTOCOL.md`), which
 //! derived them from Sony | Sound Connect 13.3.0 and cross-checked them with Gadgetbridge.
-//! This is an independent implementation; no PairFree code or data is included. Nothing
-//! here has been tried on a Sony device yet.
+//! The framing, acknowledgement rules, set 2 battery types and set 2 noise layouts were
+//! cross-checked against Open Sound Connect (MIT, github.com/rolottr/open-sound-connect,
+//! commit 9adeafc2b739), which also supplied three adjustments: other data types are
+//! acknowledged, noise type 19 is preferred over 17, and model and firmware are optional.
+//! This is an independent implementation; no code or data from either project is included.
+//! Nothing here has been tried on a Sony device yet.
 
 pub mod frame;
 pub mod message;

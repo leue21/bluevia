@@ -333,15 +333,17 @@ enum Layout {
 }
 
 /// Noise-control types and the function announcing each, in the order they are preferred.
+/// Set 2 follows Open Sound Connect (MIT), which uses `6D` (type 19) before `6B` (17) and
+/// `67` (22) last; the types it does not use come between, by PairFree's notes.
 const NOISE_TYPES: [(TableSet, u8, u8); 10] = [
     (TableSet::One, 0x62, 0x02),
     (TableSet::One, 0x61, 0x01),
     (TableSet::One, 0x63, 0x03),
-    (TableSet::Two, 0x68, 0x15),
-    (TableSet::Two, 0x6a, 0x16),
+    (TableSet::Two, 0x6d, 0x19),
     (TableSet::Two, 0x6b, 0x17),
     (TableSet::Two, 0x6c, 0x18),
-    (TableSet::Two, 0x6d, 0x19),
+    (TableSet::Two, 0x6a, 0x16),
+    (TableSet::Two, 0x68, 0x15),
     (TableSet::Two, 0x64, 0x13),
     (TableSet::Two, 0x67, 0x22),
 ];
@@ -642,6 +644,10 @@ mod tests {
     #[test]
     fn noise_type_prefers_the_documented_order() {
         assert_eq!(noise_type(TableSet::Two, &set2(&[0x67, 0x6b])), Some(0x17));
+        assert_eq!(
+            noise_type(TableSet::Two, &set2(&[0x68, 0x6b, 0x6d])),
+            Some(0x19)
+        );
         assert_eq!(noise_type(TableSet::Two, &set2(&[0x20])), None);
         assert_eq!(
             noise_type(

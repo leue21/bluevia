@@ -28,6 +28,9 @@ pub enum DataType {
     Table1,
     /// A message of the second command table.
     Table2,
+    /// Another message type. Sony's app defines more (Open Sound Connect lists 16); they are
+    /// acknowledged like any message but not read.
+    Other(u8),
 }
 
 impl DataType {
@@ -36,15 +39,16 @@ impl DataType {
             Self::Ack => 0x01,
             Self::Table1 => 0x0c,
             Self::Table2 => 0x0e,
+            Self::Other(byte) => byte,
         }
     }
 
-    pub fn from_byte(byte: u8) -> Option<Self> {
+    pub fn from_byte(byte: u8) -> Self {
         match byte {
-            0x01 => Some(Self::Ack),
-            0x0c => Some(Self::Table1),
-            0x0e => Some(Self::Table2),
-            _ => None,
+            0x01 => Self::Ack,
+            0x0c => Self::Table1,
+            0x0e => Self::Table2,
+            other => Self::Other(other),
         }
     }
 }
@@ -63,7 +67,6 @@ pub enum DecodeError {
     /// An escape byte is followed by something other than `2c`, `2d` or `2e`.
     Escape,
     TooShort,
-    UnknownType(u8),
     Length {
         declared: usize,
         actual: usize,
@@ -80,7 +83,6 @@ impl fmt::Display for DecodeError {
             Self::Markers => write!(f, "frame does not start with 3e and end with 3c"),
             Self::Escape => write!(f, "invalid escape sequence"),
             Self::TooShort => write!(f, "frame is shorter than its header"),
-            Self::UnknownType(byte) => write!(f, "unknown data type {byte:#04x}"),
             Self::Length { declared, actual } => {
                 write!(
                     f,
@@ -150,7 +152,7 @@ impl Frame {
         if body.len() < OVERHEAD {
             return Err(DecodeError::TooShort);
         }
-        let data_type = DataType::from_byte(body[0]).ok_or(DecodeError::UnknownType(body[0]))?;
+        let data_type = DataType::from_byte(body[0]);
         let declared = u32::from_be_bytes([body[2], body[3], body[4], body[5]]) as usize;
         let (content, check) = body.split_at(body.len() - 1);
         let payload = &content[6..];
@@ -295,8 +297,8 @@ mod tests {
             Err(DecodeError::Escape)
         );
         assert_eq!(
-            Frame::decode(&h("3e 07 00 00 00 00 00 07 3c")),
-            Err(DecodeError::UnknownType(0x07))
+            Frame::decode(&h("3e 1c 00 00 00 00 00 1c 3c")),
+            Ok(Frame::new(DataType::Other(0x1c), 0, Vec::new()))
         );
     }
 
