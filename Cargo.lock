@@ -126,6 +126,7 @@ version = "0.1.0"
 dependencies = [
  "bluevia-bluest",
  "bluevia-core",
+ "bluevia-device",
  "bluevia-mock",
  "bluevia-opo",
  "futures-util",
@@ -141,6 +142,16 @@ dependencies = [
  "futures-core",
  "serde",
  "uuid",
+]
+
+[[package]]
+name = "bluevia-device"
+version = "0.1.0"
+dependencies = [
+ "bluevia-core",
+ "bluevia-mock",
+ "bluevia-opo",
+ "futures-util",
 ]
 
 [[package]]

@@ -139,10 +139,13 @@ bluevia-bluest, bluevia-iobluetooth (macOS RFCOMM), later Linux/Windows backends
 
 Migration, each step keeping hardware-verified frames byte for byte:
 
-1. `ByteLink` and `GattLink`; move the OPO session out of the CLI into
-   `bluevia-opo` as a sans-IO session, driven by a runner in the CLI.
-2. `bluevia-device`: feature model, driver registry and runner; drivers for OPO
-   and the standard Battery Service; generic CLI commands with unchanged output.
+1. Done: `ByteLink` and `GattLink`; the OPO session moved out of the CLI into
+   `bluevia-opo` as a sans-IO session.
+2. Done: `bluevia-device` with the feature model, driver registry and runner;
+   drivers for OPO and the standard Battery Service. Time comes from a
+   caller-provided `Timer`, so the crate needs no async runtime; the CLI passes
+   a Tokio timer. Drivers recognise devices by GATT services for now; profiles
+   with SDP services and vendor/product IDs arrive with the RFCOMM transport.
 3. RFCOMM on macOS (`bluevia-iobluetooth`) as a second `ByteLink`.
 4. `bluevia-sony`: protocol query and support functions first, then battery and
    noise control.

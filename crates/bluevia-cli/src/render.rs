@@ -571,7 +571,10 @@ pub fn exchange_end(
 }
 
 /// Gesture table: one block per context, one row per gesture, a column per side.
-fn gestures_text(out: &mut impl Write, bindings: &[bluevia_opo::GestureBinding]) -> io::Result<()> {
+fn gestures_text(
+    out: &mut impl Write,
+    bindings: &[bluevia_device::feature::GestureBinding],
+) -> io::Result<()> {
     use std::fmt::Write as _;
     let sorted_unique = |values: Vec<u8>| {
         let mut values = values;

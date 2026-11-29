@@ -187,6 +187,7 @@ cargo run -p bluevia-cli -- --replay captures/device.json \
 | `bluevia-core` | Runtime-independent traits, advertisements, identities, GATT handles, errors |
 | `bluevia-bluest` | Native BLE adapter using published Bluest 0.6.9 |
 | `bluevia-mock` | Configurable in-memory devices, values and scripted notification streams |
+| `bluevia-device` | Feature model (battery, noise, gestures), driver registry (OPO, Battery Service), session runner; runtime-independent |
 | `bluevia-opo` | OPO frame encoding/decoding and battery parsing for some OnePlus/OPPO earbuds; no I/O |
 | `bluevia-cli` | Bounded scanning, service discovery, opt-in reads, text and JSON output |
 

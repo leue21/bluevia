@@ -882,20 +882,7 @@ pub fn parse_duration(flag: &str, value: Option<String>) -> Result<Duration, Usa
     Ok(duration)
 }
 
-pub fn format_duration(duration: Duration) -> String {
-    let millis = duration.as_millis();
-    if !millis.is_multiple_of(1000) {
-        return format!("{millis}ms");
-    }
-    let seconds = millis / 1000;
-    if seconds >= 3600 && seconds.is_multiple_of(3600) {
-        format!("{}h", seconds / 3600)
-    } else if seconds >= 60 && seconds.is_multiple_of(60) {
-        format!("{}m", seconds / 60)
-    } else {
-        format!("{seconds}s")
-    }
-}
+pub use bluevia_device::time::format_duration;
 
 /// Accepts full UUIDs and 16/32-bit Bluetooth shorthand (`180f`, `0x2a19`, `0000180f`).
 pub fn parse_uuid(value: &str) -> Option<Uuid> {

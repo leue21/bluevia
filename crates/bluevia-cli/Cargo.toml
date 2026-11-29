@@ -14,6 +14,7 @@ path = "src/main.rs"
 bluevia-core.workspace = true
 bluevia-mock.workspace = true
 bluevia-opo.workspace = true
+bluevia-device.workspace = true
 bluevia-bluest = { workspace = true, optional = true }
 futures-util.workspace = true
 serde.workspace = true

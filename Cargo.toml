@@ -14,6 +14,7 @@ bluevia-core = { path = "crates/bluevia-core" }
 bluevia-bluest = { path = "crates/bluevia-bluest" }
 bluevia-mock = { path = "crates/bluevia-mock" }
 bluevia-opo = { path = "crates/bluevia-opo" }
+bluevia-device = { path = "crates/bluevia-device" }
 bluest = "=0.6.9"
 futures-core = "0.3"
 futures-util = "0.3"
