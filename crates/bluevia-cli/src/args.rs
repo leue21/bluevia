@@ -31,6 +31,7 @@ pub enum Topic {
     Exchange,
     Battery,
     Anc,
+    Gestures,
 }
 
 /// A characteristic addressed by type. Matches must be unique on the device.
@@ -93,6 +94,10 @@ pub enum Command {
         /// `None` reads the mode without changing it.
         mode: Option<NoiseMode>,
     },
+    Gestures {
+        id: DeviceId,
+        session: Session,
+    },
 }
 
 /// Where devices come from.
@@ -135,6 +140,7 @@ impl Topic {
             Self::Exchange => "bluevia help exchange",
             Self::Battery => "bluevia help battery",
             Self::Anc => "bluevia help anc",
+            Self::Gestures => "bluevia help gestures",
         }
     }
 
@@ -149,6 +155,7 @@ impl Topic {
             Self::Exchange => EXCHANGE_HELP,
             Self::Battery => BATTERY_HELP,
             Self::Anc => ANC_HELP,
+            Self::Gestures => GESTURES_HELP,
         }
     }
 
@@ -163,6 +170,7 @@ impl Topic {
             Self::Exchange => "exchange",
             Self::Battery => "battery",
             Self::Anc => "anc",
+            Self::Gestures => "gestures",
         }
     }
 
@@ -176,6 +184,7 @@ impl Topic {
             "exchange" => Some(Self::Exchange),
             "battery" => Some(Self::Battery),
             "anc" => Some(Self::Anc),
+            "gestures" => Some(Self::Gestures),
             _ => None,
         }
     }
@@ -198,7 +207,7 @@ impl Topic {
                     || matches!(flag, "--service" | "--characteristic" | "--hex" | "--mode")
             }
             Self::Exchange => SESSION.contains(&flag) || matches!(flag, "--script" | "--dry-run"),
-            Self::Battery | Self::Anc => SESSION.contains(&flag),
+            Self::Battery | Self::Anc | Self::Gestures => SESSION.contains(&flag),
             Self::General => false,
         }
     }
@@ -225,6 +234,7 @@ Commands:
   exchange   Run a scripted subscribe/write sequence over one connection
   battery    Show battery levels (OPO protocol or Battery Service)
   anc        Show or set noise control (OPO protocol)
+  gestures   Show tap-gesture assignments (OPO protocol)
   help       Show help for a command
 
 Global options:
@@ -387,6 +397,21 @@ Examples:
       --hex '01 02 ff' --mode with-response
   bluevia --format json write '<device-id>' --service <uuid> \\
       --characteristic <uuid> --hex 00 --mode without-response
+";
+
+const GESTURES_HELP: &str = "\
+Usage: bluevia gestures DEVICE_ID [--discovery-timeout D] [--timeout D]
+
+Show which action each tap gesture triggers, per bud and per context (not in a
+call, in a call). Read only: over one connection it sends HELLO and one gesture
+query, and changes nothing. Needs the OPO protocol (service
+0000079a-d102-11e1-9b23-00025b00a5a5); names match HeyMelody for OnePlus Nord
+Buds 4. Codes without a known name are shown as raw bytes. Unavailable with
+--replay.
+
+Examples:
+  bluevia gestures '<device-id>'
+  bluevia --format json gestures '<device-id>'
 ";
 
 const ANC_HELP: &str = "\
@@ -652,8 +677,10 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
         (false, true) => Source::Native,
         (false, false) => Source::Replay(raw.replay.clone()),
     };
-    if matches!(topic, Topic::Write | Topic::Exchange | Topic::Anc)
-        && matches!(source, Source::Replay(_))
+    if matches!(
+        topic,
+        Topic::Write | Topic::Exchange | Topic::Anc | Topic::Gestures
+    ) && matches!(source, Source::Replay(_))
     {
         return Err(usage(format!(
             "{} is unavailable with --replay: a recording cannot receive commands",
@@ -758,6 +785,7 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
             })?,
         },
         (Topic::Battery, Some(id)) => Command::Battery { id, session },
+        (Topic::Gestures, Some(id)) => Command::Gestures { id, session },
         (Topic::Anc, Some(id)) => Command::Anc {
             id,
             session,

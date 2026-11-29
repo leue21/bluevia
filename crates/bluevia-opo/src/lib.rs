@@ -634,3 +634,185 @@ mod noise_tests {
         ));
     }
 }
+
+// --- Gestures --------------------------------------------------------------------------------
+//
+// Query and reply captured from HeyMelody (iOS) on Nord Buds 4. Meanings come from matching
+// the 24-entry reply against HeyMelody's "Ohrhörersteuerung" screen for both buds.
+
+pub const CATEGORY_GESTURES: u8 = 0x08;
+/// HeyMelody's sequence number for this query, kept so the frame is byte-identical.
+pub const GESTURE_SEQUENCE: u8 = 0xa0;
+
+/// `aa 07 00 00 08 01 a0 00 00`
+pub fn gesture_query() -> Vec<u8> {
+    Frame::query(CATEGORY_GESTURES, GESTURE_SEQUENCE)
+        .encode()
+        .expect("an empty payload always fits")
+}
+
+/// One gesture assignment: `side context gesture action`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GestureBinding {
+    pub side: u8,
+    pub context: u8,
+    pub gesture: u8,
+    pub action: u8,
+}
+
+impl GestureBinding {
+    /// `01` left, `02` right (*observed*: same IDs as the battery components).
+    pub fn side_name(&self) -> Option<&'static str> {
+        match self.side {
+            0x01 => Some("left"),
+            0x02 => Some("right"),
+            _ => None,
+        }
+    }
+
+    /// `01` while not in a call, `06` during a call (*observed* against HeyMelody).
+    pub fn context_name(&self) -> Option<&'static str> {
+        match self.context {
+            0x01 => Some("not in a call"),
+            0x06 => Some("in a call"),
+            _ => None,
+        }
+    }
+
+    /// Gestures `01`-`03` match HeyMelody directly. `04` (press and hold) and `06` (touch
+    /// and hold longer) are deduced from the screen order and the call context. `05` does
+    /// not appear in HeyMelody for this model.
+    pub fn gesture_name(&self) -> Option<&'static str> {
+        match self.gesture {
+            0x01 => Some("single tap"),
+            0x02 => Some("double tap"),
+            0x03 => Some("triple tap"),
+            0x04 => Some("press and hold"),
+            0x06 => Some("touch and hold longer"),
+            _ => None,
+        }
+    }
+
+    /// Actions shown by HeyMelody for this model (*observed*).
+    pub fn action_name(&self) -> Option<&'static str> {
+        match self.action {
+            0x00 => Some("none"),
+            0x05 => Some("previous song"),
+            0x06 => Some("next song"),
+            0x08 => Some("noise cancelling / transparency"),
+            0x1c => Some("reject/end call"),
+            0x1d => Some("answer/end call"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GestureError {
+    Empty,
+    Status(u8),
+    Truncated { count: usize, bytes: usize },
+}
+
+impl fmt::Display for GestureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => write!(f, "gesture reply has no payload"),
+            Self::Status(status) => write!(f, "gesture reply status {status:#04x}, expected 0x00"),
+            Self::Truncated { count, bytes } => write!(
+                f,
+                "gesture reply announces {count} entries but has {bytes} entry bytes"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GestureError {}
+
+/// Parses a gesture reply payload: `status count (side context gesture action){count}`.
+pub fn parse_gestures(payload: &[u8]) -> Result<Vec<GestureBinding>, GestureError> {
+    let (&status, rest) = payload.split_first().ok_or(GestureError::Empty)?;
+    if status != 0 {
+        return Err(GestureError::Status(status));
+    }
+    let (&count, entries) = rest.split_first().ok_or(GestureError::Empty)?;
+    let count = usize::from(count);
+    if entries.len() != count * 4 {
+        return Err(GestureError::Truncated {
+            count,
+            bytes: entries.len(),
+        });
+    }
+    Ok(entries
+        .chunks(4)
+        .map(|entry| GestureBinding {
+            side: entry[0],
+            context: entry[1],
+            gesture: entry[2],
+            action: entry[3],
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod gesture_tests {
+    use super::*;
+
+    /// Full reply captured from HeyMelody on Nord Buds 4.
+    const REPLY: &str = "aa 69 00 00 08 81 a0 62 00 00 18 01 01 01 00 01 01 02 06 01 01 03 05 \
+        01 01 04 08 01 01 05 00 01 01 06 00 02 01 01 00 02 01 02 06 02 01 03 05 02 01 04 08 \
+        02 01 05 00 02 01 06 00 01 06 01 00 01 06 02 1d 01 06 03 00 01 06 04 00 01 06 05 00 \
+        01 06 06 1c 02 06 01 00 02 06 02 1d 02 06 03 00 02 06 04 00 02 06 05 00 02 06 06 1c";
+
+    fn hex(text: &str) -> Vec<u8> {
+        text.split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn query_matches_heymelody() {
+        assert_eq!(gesture_query(), hex("aa 07 00 00 08 01 a0 00 00"));
+    }
+
+    #[test]
+    fn parses_the_captured_table() {
+        let frame = Frame::decode(&hex(REPLY)).unwrap();
+        assert!(frame.answers(CATEGORY_GESTURES, GESTURE_SEQUENCE));
+        let bindings = parse_gestures(&frame.payload).unwrap();
+        assert_eq!(bindings.len(), 24);
+        let named = |side, context, gesture| {
+            bindings
+                .iter()
+                .find(|b| b.side == side && b.context == context && b.gesture == gesture)
+                .and_then(GestureBinding::action_name)
+        };
+        // HeyMelody: double tap = Weiter, triple tap = Zurück, press and hold = ANC.
+        for side in [0x01, 0x02] {
+            assert_eq!(named(side, 0x01, 0x01), Some("none"));
+            assert_eq!(named(side, 0x01, 0x02), Some("next song"));
+            assert_eq!(named(side, 0x01, 0x03), Some("previous song"));
+            assert_eq!(
+                named(side, 0x01, 0x04),
+                Some("noise cancelling / transparency")
+            );
+            assert_eq!(named(side, 0x06, 0x02), Some("answer/end call"));
+            assert_eq!(named(side, 0x06, 0x06), Some("reject/end call"));
+        }
+        let unnamed = bindings.iter().find(|b| b.gesture == 0x05).unwrap();
+        assert_eq!(unnamed.gesture_name(), None);
+        assert_eq!(unnamed.side_name(), Some("left"));
+        assert_eq!(unnamed.context_name(), Some("not in a call"));
+    }
+
+    #[test]
+    fn rejects_malformed_payloads() {
+        assert_eq!(parse_gestures(&[]), Err(GestureError::Empty));
+        assert_eq!(parse_gestures(&[0x02, 0x00]), Err(GestureError::Status(2)));
+        assert_eq!(
+            parse_gestures(&[0x00, 0x02, 0x01, 0x01, 0x01, 0x00]),
+            Err(GestureError::Truncated { count: 2, bytes: 4 })
+        );
+        assert_eq!(parse_gestures(&[0x00, 0x00]), Ok(vec![]));
+    }
+}

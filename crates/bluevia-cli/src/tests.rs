@@ -2237,3 +2237,95 @@ fn parses_anc_options() {
         Ok(Parsed::Help(t)) if t.help().contains("transparency")
     ));
 }
+
+const NORD_GESTURE_REPLY: &str = "aa 69 00 00 08 81 a0 62 00 00 18 01 01 01 00 01 01 02 06 01 01 03 05 01 01 04 08 01 01 05 00 01 01 06 00 02 01 01 00 02 01 02 06 02 01 03 05 02 01 04 08 02 01 05 00 02 01 06 00 01 06 01 00 01 06 02 1d 01 06 03 00 01 06 04 00 01 06 05 00 01 06 06 1c 02 06 01 00 02 06 02 1d 02 06 03 00 02 06 04 00 02 06 05 00 02 06 06 1c";
+
+#[tokio::test]
+async fn gestures_sends_only_hello_and_the_query_and_renders_a_table() {
+    let fake = anc_fake(vec![(
+        "aa 07 00 00 08 01 a0 00 00",
+        vec![h(NORD_GESTURE_REPLY)],
+    )]);
+    let report = crate::gestures::read(&OpoConnection(fake.clone()), LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(report.bindings.len(), 24);
+    assert_eq!(
+        written(&fake),
+        [bluevia_opo::HELLO.to_vec(), h("aa 07 00 00 08 01 a0 00 00")]
+    );
+    let outcome = Outcome::Gestures {
+        device: Box::new(advertised("dev").advertisement),
+        report,
+        cleanup_error: None,
+    };
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Text, "bluest", &outcome).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let expected_rows = [
+        "Not in a call",
+        "  Gesture                 Left                              Right",
+        "  single tap              none                              none",
+        "  double tap              next song                         next song",
+        "  triple tap              previous song                     previous song",
+        "  press and hold          noise cancelling / transparency   noise cancelling / transparency",
+        "  gesture 0x05            none                              none",
+        "  touch and hold longer   none                              none",
+        "In a call",
+        "  double tap              answer/end call                   answer/end call",
+        "  touch and hold longer   reject/end call                   reject/end call",
+    ];
+    for row in expected_rows {
+        assert!(
+            text.lines().any(|line| line == row),
+            "missing {row:?} in\n{text}"
+        );
+    }
+    assert!(text.lines().all(|line| line == line.trim_end()));
+
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "bluest", &outcome).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["bindings"].as_array().unwrap().len(), 24);
+    assert_eq!(json["bindings"][1]["action_name"], "next song");
+    assert_eq!(json["bindings"][1]["side_name"], "left");
+    assert!(json["bindings"][4]["gesture_name"].is_null());
+    assert_eq!(json["raw"].as_array().unwrap().len(), 107);
+}
+
+#[tokio::test]
+async fn gestures_keep_raw_bytes_when_the_reply_is_malformed() {
+    let fake = anc_fake(vec![(
+        "aa 07 00 00 08 01 a0 00 00",
+        vec![h("aa 0c 00 00 08 81 a0 05 00 00 02 01 01 01")],
+    )]);
+    let error = crate::gestures::read(&OpoConnection(fake), LIMIT)
+        .await
+        .unwrap_err();
+    assert!(
+        error.context.contains("announces 2 entries"),
+        "{}",
+        error.context
+    );
+    assert!(error.context.contains("raw reply: aa 0c 00 00 08 81 a0"));
+    let error = crate::gestures::read(&TestConnection::new(vec![]), LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+}
+
+#[test]
+fn parses_gestures_options() {
+    assert!(matches!(
+        run_options(&["gestures", "dev"]).command,
+        Command::Gestures { id, .. } if id.0 == "dev"
+    ));
+    for args in [
+        vec!["gestures"],
+        vec!["gestures", "dev", "next"],
+        vec!["gestures", "dev", "--format", "ndjson"],
+        vec!["--replay", "x.json", "gestures", "dev"],
+    ] {
+        assert!(parse_args(&args).is_err(), "accepted {args:?}");
+    }
+}

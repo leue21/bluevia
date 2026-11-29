@@ -72,6 +72,18 @@ pub fn outcome(
                 };
                 writeln!(status, "Note: {note}")
             }
+            Outcome::Gestures {
+                device,
+                report,
+                cleanup_error,
+            } => {
+                writeln!(out, "Device   {}", device.id.0)?;
+                gestures_text(out, &report.bindings)?;
+                if let Some(error) = cleanup_error {
+                    writeln!(out, "\nDisconnect error: {}", error.message)?;
+                }
+                Ok(())
+            }
             Outcome::Anc {
                 device,
                 report,
@@ -154,6 +166,35 @@ pub fn outcome(
             "characteristic": target.characteristic,
             "properties": properties,
             "value": value,
+            "cleanup_error": cleanup_error,
+        }),
+        Outcome::Gestures {
+            device,
+            report,
+            cleanup_error,
+        } => json!({
+            "schema_version": SCHEMA_VERSION,
+            "backend": backend,
+            "device": device,
+            "complete": cleanup_error.is_none(),
+            "protocol": "opo",
+            "bindings": report
+                .bindings
+                .iter()
+                .map(|b| {
+                    json!({
+                        "side": b.side,
+                        "side_name": b.side_name(),
+                        "context": b.context,
+                        "context_name": b.context_name(),
+                        "gesture": b.gesture,
+                        "gesture_name": b.gesture_name(),
+                        "action": b.action,
+                        "action_name": b.action_name(),
+                    })
+                })
+                .collect::<Vec<_>>(),
+            "raw": report.raw,
             "cleanup_error": cleanup_error,
         }),
         Outcome::Anc {
@@ -527,6 +568,66 @@ pub fn exchange_end(
             "cleanup_error": summary.cleanup_error.as_ref().map(ErrorReport::from),
         }),
     )
+}
+
+/// Gesture table: one block per context, one row per gesture, a column per side.
+fn gestures_text(out: &mut impl Write, bindings: &[bluevia_opo::GestureBinding]) -> io::Result<()> {
+    use std::fmt::Write as _;
+    let sorted_unique = |values: Vec<u8>| {
+        let mut values = values;
+        values.sort_unstable();
+        values.dedup();
+        values
+    };
+    let sides = sorted_unique(bindings.iter().map(|b| b.side).collect());
+    for context in sorted_unique(bindings.iter().map(|b| b.context).collect()) {
+        let in_context: Vec<_> = bindings.iter().filter(|b| b.context == context).collect();
+        let context_name = in_context[0]
+            .context_name()
+            .map_or_else(|| format!("context {context:#04x}"), str::to_owned);
+        writeln!(out, "\n{}", capitalize(&context_name))?;
+        let mut header = format!("  {:<24}", "Gesture");
+        for side in &sides {
+            let name = in_context
+                .iter()
+                .find(|b| b.side == *side)
+                .and_then(|b| b.side_name())
+                .map_or_else(|| format!("side {side:#04x}"), capitalize);
+            let _ = write!(header, "{name:<34}");
+        }
+        writeln!(out, "{}", header.trim_end())?;
+        for gesture in sorted_unique(in_context.iter().map(|b| b.gesture).collect()) {
+            let label = in_context
+                .iter()
+                .find(|b| b.gesture == gesture)
+                .and_then(|b| b.gesture_name())
+                .map_or_else(|| format!("gesture {gesture:#04x}"), str::to_owned);
+            let mut row = format!("  {label:<24}");
+            for side in &sides {
+                let action = in_context
+                    .iter()
+                    .find(|b| b.gesture == gesture && b.side == *side)
+                    .map_or_else(
+                        || "-".to_owned(),
+                        |b| {
+                            b.action_name()
+                                .map_or_else(|| format!("action {:#04x}", b.action), str::to_owned)
+                        },
+                    );
+                let _ = write!(row, "{action:<34}");
+            }
+            writeln!(out, "{}", row.trim_end())?;
+        }
+    }
+    Ok(())
+}
+
+fn capitalize(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 fn write_json(out: &mut impl Write, value: &serde_json::Value) -> io::Result<()> {

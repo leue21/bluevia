@@ -40,6 +40,11 @@ pub enum Outcome {
         report: crate::anc::AncReport,
         cleanup_error: Option<ErrorReport>,
     },
+    Gestures {
+        device: Box<Advertisement>,
+        report: crate::gestures::GestureReport,
+        cleanup_error: Option<ErrorReport>,
+    },
 }
 
 impl Outcome {
@@ -50,7 +55,8 @@ impl Outcome {
             Self::Read { cleanup_error, .. }
             | Self::Write { cleanup_error, .. }
             | Self::Battery { cleanup_error, .. }
-            | Self::Anc { cleanup_error, .. } => cleanup_error.is_none(),
+            | Self::Anc { cleanup_error, .. }
+            | Self::Gestures { cleanup_error, .. } => cleanup_error.is_none(),
         }
     }
 }
@@ -188,6 +194,23 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
             let cleanup = connected.disconnect(session.timeout).await;
             match result {
                 Ok(report) => Ok(Outcome::Anc {
+                    device: Box::new(connected.advertisement),
+                    report,
+                    cleanup_error: cleanup.as_ref().err().map(ErrorReport::from),
+                }),
+                Err(error) => Err(Failure {
+                    error,
+                    cleanup_error: cleanup.err(),
+                }),
+            }
+        }
+        Command::Gestures { id, session } => {
+            let mut connected = connect(source, &id, session).await?;
+            let result =
+                crate::gestures::read(connected.connection.as_ref(), session.timeout).await;
+            let cleanup = connected.disconnect(session.timeout).await;
+            match result {
+                Ok(report) => Ok(Outcome::Gestures {
                     device: Box::new(connected.advertisement),
                     report,
                     cleanup_error: cleanup.as_ref().err().map(ErrorReport::from),

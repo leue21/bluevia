@@ -39,6 +39,9 @@ cargo run -p bluevia-cli -- battery '<device-id>'
 cargo run -p bluevia-cli -- anc '<device-id>'
 cargo run -p bluevia-cli -- anc '<device-id>' transparency
 
+# Tap-gesture assignments per bud and context (read only).
+cargo run -p bluevia-cli -- gestures '<device-id>'
+
 # Several steps on ONE connection (handshakes need this): preview, then run.
 cargo run -p bluevia-cli -- exchange '<device-id>' --script captures/hello.txt --dry-run
 cargo run -p bluevia-cli -- --format ndjson exchange '<device-id>' --script captures/hello.txt
@@ -116,6 +119,7 @@ cargo run -p bluevia-cli --no-default-features -- --mock scan
 | Device | Feature | Transport | Evidence |
 | --- | --- | --- | --- |
 | OnePlus Nord Buds 4 | `battery` (left, right, case, charging) | BLE, OPO service `0000079a-…`, no pairing | Hardware: HELLO and battery query answered, buds out of and inside the open case; captures in the gitignored `captures/` |
+| OnePlus Nord Buds 4 | `gestures` (read only) | same | Query and 24-entry reply captured from HeyMelody on iOS, matched against its gesture screen; not yet sent by bluevia |
 | OnePlus Nord Buds 4 | `anc` (on, transparency, off) | same, no token | Frames captured from HeyMelody on iOS; bluevia set all three modes over BLE and read each back |
 
 The OPO frame layout and command bytes come from a public write-up for the
@@ -132,7 +136,16 @@ both inside the open case, and only the left bud inside:
 
 Noise control: the mode is set with `01` on, `02` transparency, `04` off, and
 reported with `01` on, `10` transparency, `04` off; bluevia has set each mode
-over BLE and read it back. HeyMelody also sends a REGISTER frame with a per-device
+over BLE and read it back. Gestures: each entry is `side context gesture action`. Side `01`/`02` is
+left/right; context `01` is "not in a call" and `06` "in a call". Gestures
+`01`-`03` are single/double/triple tap; `04` (press and hold) and `06` (touch
+and hold longer) are deduced from HeyMelody's screen order and call settings;
+`05` does not appear in HeyMelody. Actions: `00` none, `05` previous song, `06`
+next song, `08` noise cancelling / transparency, `1d` answer/end call, `1c`
+reject/end call. Changing gestures is not implemented: the set frame has not
+been captured.
+
+HeyMelody also sends a REGISTER frame with a per-device
 token, but noise control worked without it. Unparsable
 replies are reported with their raw bytes.
 

@@ -3,6 +3,7 @@ mod args;
 mod battery;
 mod commands;
 mod exchange;
+mod gestures;
 mod opo_link;
 mod render;
 mod replay;
