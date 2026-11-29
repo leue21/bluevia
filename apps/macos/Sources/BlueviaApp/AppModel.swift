@@ -106,6 +106,7 @@ final class AppModel: ObservableObject {
         device = nil
         state = nil
         selected = nil
+        message = nil
     }
 
     var offersNoise: Bool {

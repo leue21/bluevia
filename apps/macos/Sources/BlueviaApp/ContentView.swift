@@ -30,7 +30,11 @@ struct ContentView: View {
             }
         }
         .padding(12)
-        .frame(width: 300)
+        .frame(width: 300, alignment: .top)
+        // The window takes the height of what it shows now; without this it keeps the
+        // height of the longer device list and centers the device view in it.
+        .fixedSize(horizontal: false, vertical: true)
+        .fitWindowHeight()
         .task { if model.devices.isEmpty { await model.refresh() } }
     }
 
@@ -53,6 +57,15 @@ struct ContentView: View {
     }
 
     private var deviceList: some View {
+        // Scrolls beyond about twelve rows instead of growing the window.
+        ScrollView {
+            deviceRows
+        }
+        .frame(maxHeight: 440)
+        .fixedSize(horizontal: false, vertical: model.devices.count <= 12)
+    }
+
+    private var deviceRows: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(model.devices, id: \.id) { entry in
                 Button {
