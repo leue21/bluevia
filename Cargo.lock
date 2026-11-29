@@ -61,8 +61,6 @@ dependencies = [
 [[package]]
 name = "bluer"
 version = "0.16.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aed7969360669bf94a0f4b5e478a98ce0cdde2f9e4a26cecef5fcee53ab6e373"
 dependencies = [
  "custom_debug",
  "dbus",

@@ -6,10 +6,8 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 
-[dependencies]
-bluevia-core.workspace = true
-
 [target.'cfg(target_os = "macos")'.dependencies]
+bluevia-core.workspace = true
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",

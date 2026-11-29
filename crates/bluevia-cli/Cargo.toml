@@ -16,11 +16,14 @@ bluevia-mock.workspace = true
 bluevia-opo.workspace = true
 bluevia-device.workspace = true
 bluevia-bluest = { workspace = true, optional = true }
-bluevia-iobluetooth = { workspace = true, optional = true }
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["signal"] }
+
+# Classic Bluetooth (RFCOMM) is implemented on macOS only.
+[target.'cfg(target_os = "macos")'.dependencies]
+bluevia-iobluetooth = { workspace = true, optional = true }
 
 [features]
 default = ["native"]

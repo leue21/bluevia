@@ -12,6 +12,8 @@ pub enum Outcome {
     Scan {
         devices: Vec<Advertisement>,
     },
+    // Classic Bluetooth commands run only with the native macOS backend.
+    #[cfg_attr(not(all(feature = "native", target_os = "macos")), allow(dead_code))]
     Paired {
         devices: Vec<bluevia_core::classic::ClassicDevice>,
     },
@@ -55,6 +57,7 @@ pub enum Outcome {
 #[serde(untagged)]
 pub enum Peer {
     Ble(Box<Advertisement>),
+    #[cfg_attr(not(all(feature = "native", target_os = "macos")), allow(dead_code))]
     Classic(bluevia_core::classic::ClassicDevice),
 }
 

@@ -1,5 +1,7 @@
 [workspace]
 members = ["crates/*"]
+# Vendored third-party code: built as a dependency, not checked as part of bluevia.
+exclude = ["third_party"]
 resolver = "2"
 
 [workspace.package]
@@ -24,6 +26,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["serde"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+# bluer 0.16.1 does not compile with Rust 1.100.1; see third_party/bluer/BLUEVIA-PATCH.md.
+[patch.crates-io]
+bluer = { path = "third_party/bluer" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

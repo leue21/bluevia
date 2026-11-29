@@ -258,3 +258,16 @@ user toolchain unchanged. While those temporary directories remain available:
 ```sh
 RUSTUP_HOME=/tmp/bluevia-rustup CARGO_HOME=/tmp/bluevia-cargo make check CARGO='cargo +stable'
 ```
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs `make check` on every push to `main` and every
+pull request, on the self-hosted runner `raspberry2` (Linux ARM64, Debian 13).
+It needs `libdbus-1-dev` there for the BlueZ backend; rustup and the toolchain
+from `rust-toolchain.toml` are installed into the runner user's home by the
+job. macOS-only code (IOBluetooth, the Classic commands) is not built in CI;
+run `make check` on a Mac for that.
+
+`third_party/bluer` is bluer 0.16.1, the BlueZ binding Bluest 0.6.9 requires
+on Linux, with twelve one-line fixes so it compiles with Rust 1.100.1. See
+`third_party/bluer/BLUEVIA-PATCH.md`; it goes once Bluest moves to bluer 0.17.
