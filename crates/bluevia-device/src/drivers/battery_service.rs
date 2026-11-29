@@ -1,6 +1,6 @@
 //! The standard GATT Battery Service (180f): one level, read without writing anything.
 
-use crate::feature::{BatteryComponent, BatterySource, BatteryStatus, Feature};
+use crate::feature::{BatteryComponent, BatteryStatus, Feature, Protocol};
 use crate::time::bounded;
 use crate::{Context, Driver};
 use bluevia_core::*;
@@ -43,7 +43,7 @@ impl Driver for BatteryServiceDriver {
                 }
             };
             Ok(BatteryStatus {
-                protocol: BatterySource::BatteryService,
+                protocol: Protocol::BatteryService,
                 components: vec![BatteryComponent {
                     id: None,
                     name: None,

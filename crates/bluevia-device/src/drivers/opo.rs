@@ -1,17 +1,17 @@
 //! OnePlus/OPPO earbuds over the OPO protocol, on a GATT characteristic pair.
 
 use crate::feature::{
-    BatteryComponent, BatterySource, BatteryStatus, Feature, GestureTable, NoiseStatus,
+    BatteryComponent, BatteryStatus, Feature, GestureTable, NoiseMode, NoiseStatus, Protocol,
     ReportedMode,
 };
+use crate::runner::{self, Exchange, Step};
 use crate::time::{Timer, bounded, format_duration};
 use crate::{Context, Driver};
 use bluevia_core::link::{ByteLink, GattLink};
 use bluevia_core::*;
+use bluevia_opo as opo;
 use bluevia_opo::session::{Action, Request, Response, Session, SessionError};
-use bluevia_opo::{self as opo, NoiseMode};
-use futures_util::future::{Either, select};
-use std::{future::pending, pin::pin, time::Duration};
+use std::time::Duration;
 
 pub struct OpoDriver;
 
@@ -51,7 +51,7 @@ impl Driver for OpoDriver {
                 return Err(unexpected("battery"));
             };
             Ok(BatteryStatus {
-                protocol: BatterySource::Opo,
+                protocol: Protocol::Opo,
                 components: levels
                     .iter()
                     .map(|level| BatteryComponent {
@@ -77,11 +77,12 @@ impl Driver for OpoDriver {
                 return Err(Error::new(ErrorKind::Unsupported, REPLAY_REFUSAL));
             }
             let request = match requested {
-                Some(mode) => Request::SetNoise(mode),
+                Some(mode) => Request::SetNoise(mode.to_opo()),
                 None => Request::ReadNoise,
             };
             match exchange(services, request, cx).await? {
                 Response::Noise { reported } => Ok(NoiseStatus {
+                    protocol: Protocol::Opo,
                     requested: None,
                     previous: None,
                     mode: ReportedMode::from_opo(reported),
@@ -92,6 +93,7 @@ impl Driver for OpoDriver {
                     current,
                     changed,
                 } => Ok(NoiseStatus {
+                    protocol: Protocol::Opo,
                     requested,
                     previous: Some(ReportedMode::from_opo(previous)),
                     mode: ReportedMode::from_opo(current),
@@ -159,8 +161,40 @@ async fn open_link<'a>(services: &'a [Service<'a>], cx: &Context<'_>) -> Result<
     .await
 }
 
-/// Drives `session` over `link`: executes its actions, feeds it received bytes and wakes it
-/// when asked. `limit` bounds each send; the session bounds each reply wait.
+/// One OPO request on a session, for the shared runner.
+pub struct OpoExchange<'s> {
+    pub session: &'s mut Session,
+    pub request: Request,
+}
+
+fn steps(actions: Vec<Action>) -> Vec<Step<std::result::Result<Response, SessionError>>> {
+    actions
+        .into_iter()
+        .map(|action| match action {
+            Action::Send(bytes) => Step::Send(bytes),
+            Action::WakeAt(at) => Step::WakeAt(at),
+            Action::Done(result) => Step::Done(result),
+        })
+        .collect()
+}
+
+impl Exchange for OpoExchange<'_> {
+    type Output = std::result::Result<Response, SessionError>;
+
+    fn start(&mut self, now: Duration) -> Vec<Step<Self::Output>> {
+        steps(self.session.request(self.request, now))
+    }
+
+    fn on_bytes(&mut self, bytes: &[u8], now: Duration) -> Vec<Step<Self::Output>> {
+        steps(self.session.on_bytes(bytes, now))
+    }
+
+    fn on_time(&mut self, now: Duration) -> Vec<Step<Self::Output>> {
+        steps(self.session.on_time(now))
+    }
+}
+
+/// Drives `session` over `link` for one request.
 pub async fn run(
     link: &mut dyn ByteLink,
     session: &mut Session,
@@ -168,61 +202,10 @@ pub async fn run(
     timer: &dyn Timer,
     limit: Duration,
 ) -> Result<Response> {
-    let start = timer.now();
-    let elapsed = || timer.now().saturating_sub(start);
-    let mut actions = session.request(request, elapsed());
-    let mut wake: Option<Duration> = None;
-    loop {
-        for action in actions.drain(..) {
-            match action {
-                Action::Send(bytes) => send(link, &bytes, timer, limit).await?,
-                Action::WakeAt(at) => wake = Some(at),
-                Action::Done(result) => return result.map_err(|error| to_error(error, limit)),
-            }
-        }
-        let alarm = match wake {
-            Some(at) => timer.sleep_until(start + at),
-            None => Box::pin(pending()),
-        };
-        // Dropping the receive future when the alarm wins loses no data (ByteLink contract).
-        let outcome = match select(link.receive(), alarm).await {
-            Either::Left((received, _)) => Either::Left(received?),
-            Either::Right(((), _)) => Either::Right(()),
-        };
-        actions = match outcome {
-            Either::Left(Some(bytes)) => session.on_bytes(&bytes, elapsed()),
-            Either::Left(None) => {
-                return Err(Error::new(
-                    ErrorKind::Disconnected,
-                    "the device closed the link before replying",
-                ));
-            }
-            Either::Right(()) => {
-                wake = None;
-                session.on_time(elapsed())
-            }
-        };
-    }
-}
-
-/// One write attempt; a timeout leaves the outcome unknown and says so.
-async fn send(
-    link: &mut dyn ByteLink,
-    bytes: &[u8],
-    timer: &dyn Timer,
-    limit: Duration,
-) -> Result<()> {
-    let deadline = timer.sleep_until(timer.now() + limit);
-    match select(pin!(link.send(bytes)), deadline).await {
-        Either::Left((result, _)) => result,
-        Either::Right(((), _)) => Err(Error::new(
-            ErrorKind::Timeout,
-            format!(
-                "write exceeded {}; whether the device applied it is unknown",
-                format_duration(limit)
-            ),
-        )),
-    }
+    let mut exchange = OpoExchange { session, request };
+    runner::run(link, &mut exchange, timer, limit)
+        .await?
+        .map_err(|error| to_error(error, limit))
 }
 
 fn to_error(error: SessionError, limit: Duration) -> Error {

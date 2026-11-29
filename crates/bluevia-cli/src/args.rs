@@ -1,7 +1,7 @@
 //! Command-line parsing and help text. No I/O.
 
 use bluevia_core::{DeviceId, ScanFilter, Uuid, WriteMode};
-use bluevia_opo::NoiseMode;
+use bluevia_device::feature::NoiseMode;
 use std::{path::PathBuf, time::Duration};
 
 const MAX_OPERATION: Duration = Duration::from_secs(300);
@@ -241,8 +241,8 @@ Commands:
   watch      Stream notifications from one characteristic
   write      Write bytes to one characteristic
   exchange   Run a scripted subscribe/write sequence over one connection
-  battery    Show battery levels (OPO protocol or Battery Service)
-  anc        Show or set noise control (OPO protocol)
+  battery    Show battery levels (OPO, Sony or Battery Service)
+  anc        Show or set noise control (OPO or Sony)
   gestures   Show tap-gesture assignments (OPO protocol)
   paired     List Classic Bluetooth devices paired with this computer (macOS)
   help       Show help for a command
@@ -454,10 +454,20 @@ repeated otherwise. Unavailable with --replay.
 
 Modes: on (noise cancelling), transparency, off.
 
+Sony (macOS): with a paired device's Bluetooth address as DEVICE_ID (see
+bluevia paired), bluevia opens Sony's RFCOMM service (table set 2, else 1),
+connects (protocol, model, firmware and support-function queries) and reads
+the noise-control type the device lists; transparency is Sony's ambient sound.
+Setting writes the device's own last-reported layout with only the mode bytes
+changed, sent once and resent only when unacknowledged (every 750ms, at most
+10 times), then requires the device to report the requested mode, by
+notification or a read-back after 1s. Not yet tried on Sony hardware.
+
 Examples:
   bluevia anc '<device-id>'
   bluevia anc '<device-id>' transparency
   bluevia --format json anc '<device-id>' off
+  bluevia anc 00-00-5e-00-53-01
 ";
 
 const BATTERY_HELP: &str = "\
@@ -474,6 +484,13 @@ device offers:
                     reports 0% while the buds are out of it, meaning unknown.
                     A bud in the case is shown as (charging).
   Battery Service   Standard service 180f: reads Battery Level (2a19).
+  Sony (macOS)      With a paired device's Bluetooth address as DEVICE_ID (see
+                    bluevia paired): opens Sony's RFCOMM service (table set 2,
+                    else 1), runs the protocol, model, firmware and
+                    support-function queries, then the battery queries the
+                    device lists (single battery, or left/right, then case).
+                    Unacknowledged messages are resent every 750ms, at most
+                    10 times. Not yet tried on Sony hardware.
 
 Frames are sent once and never retried; --timeout bounds each step, including
 the wait for each reply. The OPO path is unavailable with --replay.
@@ -486,6 +503,7 @@ Options:
 Examples:
   bluevia battery '<device-id>'
   bluevia --format json battery '<device-id>'
+  bluevia battery 00-00-5e-00-53-01
 ";
 
 const EXCHANGE_HELP: &str = "\

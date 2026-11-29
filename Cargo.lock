@@ -130,6 +130,7 @@ dependencies = [
  "bluevia-iobluetooth",
  "bluevia-mock",
  "bluevia-opo",
+ "bluevia-sony",
  "futures-util",
  "serde",
  "serde_json",
@@ -152,6 +153,7 @@ dependencies = [
  "bluevia-core",
  "bluevia-mock",
  "bluevia-opo",
+ "bluevia-sony",
  "futures-util",
 ]
 

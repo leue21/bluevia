@@ -42,6 +42,11 @@ cargo run -p bluevia-cli -- anc '<device-id>' transparency
 # Classic Bluetooth devices paired with this Mac (asks the OS only).
 cargo run -p bluevia-cli -- paired
 
+# Sony headphones over RFCOMM (macOS): a paired device's address as the ID.
+# Not yet tried on Sony hardware.
+cargo run -p bluevia-cli -- battery 00-00-5e-00-53-01
+cargo run -p bluevia-cli -- anc 00-00-5e-00-53-01
+
 # Tap-gesture assignments per bud and context (read only).
 cargo run -p bluevia-cli -- gestures '<device-id>'
 
@@ -124,6 +129,7 @@ cargo run -p bluevia-cli --no-default-features -- --mock scan
 | OnePlus Nord Buds 4 | `battery` (left, right, case, charging) | BLE, OPO service `0000079a-…`, no pairing | Hardware: capability and battery queries answered, buds out of and inside the open case; captures in the gitignored `captures/` |
 | OnePlus Nord Buds 4 | `gestures` (read only) | same | Query and 24-entry reply captured from HeyMelody on iOS, matched against its gesture screen; not yet sent by bluevia |
 | OnePlus Nord Buds 4 | `anc` (on, transparency, off) | same, no token | Frames captured from HeyMelody on iOS; bluevia set all three modes over BLE and read each back |
+| Sony WH-1000XM5 (and other Sony models) | `battery`, `anc` (noise cancelling, ambient sound, off) | RFCOMM on macOS, Sony service `956c7b26-…` (else `96cc203e-…`), paired device | None yet: built from PairFree's documented facts and tested against constructed frames only |
 
 The OPO protocol is HeyMelody's: frames start with `aa`, a varint length and a
 fragment kind, and carry 16-bit commands (`0x0100` capabilities, `0x0106`
@@ -190,10 +196,10 @@ cargo run -p bluevia-cli -- --replay captures/device.json \
 | `bluevia-core` | Runtime-independent traits, advertisements, identities, GATT handles, errors |
 | `bluevia-bluest` | Native BLE adapter using published Bluest 0.6.9 |
 | `bluevia-mock` | Configurable in-memory devices, values and scripted notification streams |
-| `bluevia-device` | Feature model (battery, noise, gestures), driver registry (OPO, Battery Service), session runner; runtime-independent |
+| `bluevia-device` | Brand-neutral feature model (battery, noise, gestures), GATT drivers (OPO, Battery Service) and Classic drivers (Sony) with SDP service selection, one session runner for all protocols; runtime-independent |
 | `bluevia-iobluetooth` | Classic Bluetooth on macOS through IOBluetooth: paired devices, SDP lookup, RFCOMM channels as byte links; the only crate allowed `unsafe` |
 | `bluevia-opo` | OPO frame encoding/decoding and battery parsing for some OnePlus/OPPO earbuds; no I/O |
-| `bluevia-sony` | Sony headphone protocol over RFCOMM: frames, acknowledgements and resends, connect sequence, battery and noise control as a sans-IO session; not yet tried on hardware or reachable from the CLI |
+| `bluevia-sony` | Sony headphone protocol over RFCOMM: frames, acknowledgements and resends, connect sequence, battery and noise control as a sans-IO session; not yet tried on hardware |
 | `bluevia-cli` | Bounded scanning, service discovery, opt-in reads, text and JSON output |
 
 Library APIs include read, write-with-response, write-without-response, and

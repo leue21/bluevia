@@ -45,7 +45,7 @@ async fn main() -> ExitCode {
 }
 
 async fn run(options: Options) -> ExitCode {
-    let backend = commands::backend_name(&options.source);
+    let backend = commands::backend_for(&options.command, &options.source);
     let outcome = match commands::execute(options.command, &options.source).await {
         Ok(outcome) => outcome,
         Err(failure) => {

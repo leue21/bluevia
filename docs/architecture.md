@@ -157,8 +157,15 @@ Migration, each step keeping hardware-verified frames byte for byte:
    model, firmware, support functions) and then reads the battery and reads or
    sets noise control in the layout the device reports. It follows PairFree's
    documented facts and is tested with constructed frames only; no Sony device has
-   answered it yet. Next: a Sony driver in `bluevia-device` that opens the set 2
-   service (else set 1) through `ClassicAdapter`, and the CLI wiring.
+   answered it yet. `bluevia-device` runs it through Classic drivers: a driver
+   names its RFCOMM services, the entry points look them up by SDP, open the
+   first one listed, run the request and close the channel; nothing is sent
+   before a service is found. The feature model is brand-neutral (noise modes on,
+   transparency, off; reported modes keep their raw bytes), and one runner drives
+   every sans-IO session. The CLI sends `battery` and `anc` to the Classic path
+   when the device ID is a paired device's Bluetooth address (macOS, native
+   backend; CoreBluetooth IDs are UUIDs, so the two never collide). Next: the
+   first run on a WH-1000XM5.
 
 The Classic transports follow the reviewed implementations: SDP service
 selection, partial frames and model-specific startup sequences. RFCOMM backends

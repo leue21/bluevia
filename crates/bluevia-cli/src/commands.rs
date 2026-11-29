@@ -34,12 +34,12 @@ pub enum Outcome {
         cleanup_error: Option<ErrorReport>,
     },
     Battery {
-        device: Box<Advertisement>,
+        device: Peer,
         report: crate::battery::BatteryReport,
         cleanup_error: Option<ErrorReport>,
     },
     Anc {
-        device: Box<Advertisement>,
+        device: Peer,
         report: crate::anc::AncReport,
         cleanup_error: Option<ErrorReport>,
     },
@@ -48,6 +48,59 @@ pub enum Outcome {
         report: crate::gestures::GestureReport,
         cleanup_error: Option<ErrorReport>,
     },
+}
+
+/// The device a feature command talked to.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Peer {
+    Ble(Box<Advertisement>),
+    Classic(bluevia_core::classic::ClassicDevice),
+}
+
+impl Peer {
+    /// The ID as given on the command line, with the name for Classic devices.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Ble(advertisement) => advertisement.id.0.clone(),
+            Self::Classic(device) => match &device.name {
+                Some(name) => format!("{} ({name})", device.address),
+                None => device.address.clone(),
+            },
+        }
+    }
+}
+
+/// Whether `id` is a Bluetooth address such as `00-00-5e-00-53-01` (or with colons).
+pub fn is_classic_address(id: &str) -> bool {
+    let parts: Vec<&str> = id.split(['-', ':']).collect();
+    parts.len() == 6
+        && parts
+            .iter()
+            .all(|part| part.len() == 2 && part.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+#[cfg(all(feature = "native", target_os = "macos"))]
+fn normalized_address(address: &str) -> String {
+    address.to_ascii_lowercase().replace(':', "-")
+}
+
+/// Whether `id` goes to a paired Classic device. Only on macOS with the native backend:
+/// CoreBluetooth names BLE devices by UUID, so an address never means a BLE device there.
+pub fn is_classic_target(source: &Source, id: &DeviceId) -> bool {
+    cfg!(all(feature = "native", target_os = "macos"))
+        && matches!(source, Source::Native)
+        && is_classic_address(&id.0)
+}
+
+/// The backend `command` uses with `source`.
+pub fn backend_for(command: &Command, source: &Source) -> &'static str {
+    match command {
+        Command::Battery { id, .. } | Command::Anc { id, .. } if is_classic_target(source, id) => {
+            "iobluetooth"
+        }
+        _ => backend_name(source),
+    }
 }
 
 impl Outcome {
@@ -184,6 +237,12 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
                 }),
             }
         }
+        Command::Battery { id, session } if is_classic_target(source, &id) => {
+            classic(ClassicOp::Battery, &id, session).await
+        }
+        Command::Anc { id, session, mode } if is_classic_target(source, &id) => {
+            classic(ClassicOp::Noise(mode), &id, session).await
+        }
         Command::Battery { id, session } => {
             let mut connected = connect(source, &id, session).await?;
             let allow_writes = !matches!(source, Source::Replay(_));
@@ -193,7 +252,7 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
             let cleanup = connected.disconnect(session.timeout).await;
             match result {
                 Ok(report) => Ok(Outcome::Battery {
-                    device: Box::new(connected.advertisement),
+                    device: Peer::Ble(Box::new(connected.advertisement)),
                     report,
                     cleanup_error: cleanup.as_ref().err().map(ErrorReport::from),
                 }),
@@ -210,7 +269,7 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
             let cleanup = connected.disconnect(session.timeout).await;
             match result {
                 Ok(report) => Ok(Outcome::Anc {
-                    device: Box::new(connected.advertisement),
+                    device: Peer::Ble(Box::new(connected.advertisement)),
                     report,
                     cleanup_error: cleanup.as_ref().err().map(ErrorReport::from),
                 }),
@@ -452,6 +511,88 @@ pub async fn scan(
 }
 
 /// Scans until `id` advertises, then stops scanning by dropping the stream.
+// Without the native macOS backend no Classic command runs, so the variants go unread.
+#[cfg_attr(not(all(feature = "native", target_os = "macos")), allow(dead_code))]
+enum ClassicOp {
+    Battery,
+    Noise(Option<bluevia_device::feature::NoiseMode>),
+}
+
+/// Runs a feature command on a paired Classic device over RFCOMM.
+async fn classic(
+    op: ClassicOp,
+    id: &DeviceId,
+    session: Session,
+) -> std::result::Result<Outcome, Failure> {
+    #[cfg(all(feature = "native", target_os = "macos"))]
+    {
+        use bluevia_core::classic::ClassicAdapter;
+        use bluevia_device::{Context, classic::Finished};
+        let adapter = bluevia_iobluetooth::IoBluetoothAdapter;
+        let paired = bounded(session.timeout, "list paired devices", adapter.paired()).await?;
+        let wanted = normalized_address(&id.0);
+        let Some(device) = paired
+            .into_iter()
+            .find(|d| normalized_address(&d.address) == wanted)
+        else {
+            return Err(Error::new(
+                ErrorKind::NotFound,
+                format!(
+                    "{} is not a paired Classic device (see bluevia paired)",
+                    id.0
+                ),
+            )
+            .into());
+        };
+        let timer = crate::timer::TokioTimer::new();
+        let cx = Context {
+            timer: &timer,
+            limit: session.timeout,
+            allow_writes: true,
+        };
+        fn finish<T>(
+            finished: Finished<T>,
+            make: impl FnOnce(T, Option<ErrorReport>) -> Outcome,
+        ) -> std::result::Result<Outcome, Failure> {
+            match finished.result {
+                Ok(value) => Ok(make(
+                    value,
+                    finished.cleanup.as_ref().err().map(ErrorReport::from),
+                )),
+                Err(error) => Err(Failure {
+                    error,
+                    cleanup_error: finished.cleanup.err(),
+                }),
+            }
+        }
+        let address = device.address.clone();
+        let peer = Peer::Classic(device);
+        match op {
+            ClassicOp::Battery => finish(
+                bluevia_device::classic::battery(&adapter, &address, &cx).await,
+                |report, cleanup_error| Outcome::Battery {
+                    device: peer,
+                    report,
+                    cleanup_error,
+                },
+            ),
+            ClassicOp::Noise(mode) => finish(
+                bluevia_device::classic::noise(&adapter, &address, mode, &cx).await,
+                |report, cleanup_error| Outcome::Anc {
+                    device: peer,
+                    report,
+                    cleanup_error,
+                },
+            ),
+        }
+    }
+    #[cfg(not(all(feature = "native", target_os = "macos")))]
+    {
+        let _ = (op, id, session);
+        unreachable!("Classic targets exist only on macOS with the native backend")
+    }
+}
+
 async fn paired(source: &Source, limit: Duration) -> std::result::Result<Outcome, Failure> {
     if !matches!(source, Source::Native) {
         return Err(Error::new(

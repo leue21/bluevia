@@ -5,13 +5,14 @@
 //! registered driver offering a feature. Time comes from a caller-provided [`time::Timer`],
 //! so this crate does not depend on an async runtime.
 
+pub mod classic;
 pub mod drivers;
 pub mod feature;
+pub mod runner;
 pub mod time;
 
 use bluevia_core::*;
-use bluevia_opo::NoiseMode;
-use feature::{BatteryStatus, Feature, GestureTable, NoiseStatus};
+use feature::{BatteryStatus, Feature, GestureTable, NoiseMode, NoiseStatus};
 use std::time::Duration;
 use time::{Timer, bounded};
 

@@ -14,6 +14,7 @@ bluevia-core = { path = "crates/bluevia-core" }
 bluevia-bluest = { path = "crates/bluevia-bluest" }
 bluevia-mock = { path = "crates/bluevia-mock" }
 bluevia-opo = { path = "crates/bluevia-opo" }
+bluevia-sony = { path = "crates/bluevia-sony" }
 bluevia-device = { path = "crates/bluevia-device" }
 bluevia-iobluetooth = { path = "crates/bluevia-iobluetooth" }
 bluest = "=0.6.9"

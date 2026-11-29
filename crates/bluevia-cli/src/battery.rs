@@ -2,7 +2,7 @@
 
 use crate::timer::TokioTimer;
 use bluevia_core::*;
-pub use bluevia_device::feature::{BatterySource as Protocol, BatteryStatus as BatteryReport};
+pub use bluevia_device::feature::{BatteryStatus as BatteryReport, Protocol};
 use bluevia_device::{Context, battery};
 use std::time::Duration;
 

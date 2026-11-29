@@ -1916,7 +1916,7 @@ async fn battery_text_names_opo_components() {
         .await
         .unwrap();
     let outcome = Outcome::Battery {
-        device: Box::new(advertised("dev").advertisement),
+        device: crate::commands::Peer::Ble(Box::new(advertised("dev").advertisement)),
         report,
         cleanup_error: None,
     };
@@ -1971,7 +1971,7 @@ async fn battery_shows_the_inferred_charging_bit() {
     .await
     .unwrap();
     let outcome = Outcome::Battery {
-        device: Box::new(advertised("dev").advertisement),
+        device: crate::commands::Peer::Ble(Box::new(advertised("dev").advertisement)),
         report,
         cleanup_error: None,
     };
@@ -2049,7 +2049,10 @@ async fn anc_reads_the_mode_without_setting_anything() {
     let report = crate::anc::run(&OpoConnection(fake.clone()), None, LIMIT)
         .await
         .unwrap();
-    assert_eq!(report.mode.mode, Some(bluevia_opo::NoiseMode::On));
+    assert_eq!(
+        report.mode.mode,
+        Some(bluevia_device::feature::NoiseMode::On)
+    );
     assert!(!report.changed);
     assert_eq!(
         written(&fake),
@@ -2059,7 +2062,7 @@ async fn anc_reads_the_mode_without_setting_anything() {
 
 #[tokio::test(start_paused = true)]
 async fn anc_sets_the_mode_and_confirms_it_by_reading_back() {
-    use bluevia_opo::NoiseMode;
+    use bluevia_device::feature::NoiseMode;
     let fake = anc_fake(vec![
         (Q40, vec![mode_reply(0x40, 0x01)]),
         (SET41_TRANSPARENCY, vec![h("aa 08 00 00 04 84 41 01 00 00")]),
@@ -2075,7 +2078,7 @@ async fn anc_sets_the_mode_and_confirms_it_by_reading_back() {
     assert!(report.changed);
     assert_eq!(report.previous.unwrap().mode, Some(NoiseMode::On));
     assert_eq!(report.mode.mode, Some(NoiseMode::Transparency));
-    assert_eq!(report.mode.raw, 0x10);
+    assert_eq!(report.mode.raw, [0x10]);
     // Byte for byte the exchange verified on Nord Buds 4.
     assert_eq!(
         written(&fake),
@@ -2093,7 +2096,7 @@ async fn anc_does_not_set_a_mode_that_is_already_active() {
     let fake = anc_fake(vec![(Q40, vec![mode_reply(0x40, 0x10)])]);
     let report = crate::anc::run(
         &OpoConnection(fake.clone()),
-        Some(bluevia_opo::NoiseMode::Transparency),
+        Some(bluevia_device::feature::NoiseMode::Transparency),
         LIMIT,
     )
     .await
@@ -2107,7 +2110,7 @@ async fn anc_does_not_set_a_mode_that_is_already_active() {
 
 #[tokio::test(start_paused = true)]
 async fn anc_reads_back_once_more_before_giving_up() {
-    use bluevia_opo::NoiseMode;
+    use bluevia_device::feature::NoiseMode;
     let ack = vec![h("aa 08 00 00 04 84 41 01 00 00")];
     // Late switch: second read-back confirms.
     let fake = anc_fake(vec![
@@ -2160,7 +2163,7 @@ async fn anc_reports_rejections_and_unknown_modes_with_raw_bytes() {
     ]);
     let error = crate::anc::run(
         &OpoConnection(fake),
-        Some(bluevia_opo::NoiseMode::Transparency),
+        Some(bluevia_device::feature::NoiseMode::Transparency),
         LIMIT,
     )
     .await
@@ -2187,7 +2190,7 @@ async fn anc_reports_rejections_and_unknown_modes_with_raw_bytes() {
 
 #[tokio::test(start_paused = true)]
 async fn anc_renders_text_and_json() {
-    use bluevia_opo::NoiseMode;
+    use bluevia_device::feature::NoiseMode;
     let fake = anc_fake(vec![
         (Q40, vec![mode_reply(0x40, 0x01)]),
         (SET41_TRANSPARENCY, vec![h("aa 08 00 00 04 84 41 01 00 00")]),
@@ -2197,7 +2200,7 @@ async fn anc_renders_text_and_json() {
         .await
         .unwrap();
     let outcome = Outcome::Anc {
-        device: Box::new(advertised("dev").advertisement),
+        device: crate::commands::Peer::Ble(Box::new(advertised("dev").advertisement)),
         report,
         cleanup_error: None,
     };
@@ -2212,14 +2215,17 @@ async fn anc_renders_text_and_json() {
     let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(json["mode"], "transparency");
     assert_eq!(json["reported"], 0x10);
+    assert_eq!(json["raw"], serde_json::json!([0x10]));
+    assert_eq!(json["protocol"], "opo");
     assert_eq!(json["previous"]["mode"], "on");
+    assert_eq!(json["previous"]["raw"], serde_json::json!([0x01]));
     assert_eq!(json["requested"], "transparency");
     assert_eq!(json["changed"], true);
 }
 
 #[test]
 fn parses_anc_options() {
-    use bluevia_opo::NoiseMode;
+    use bluevia_device::feature::NoiseMode;
     assert!(matches!(
         run_options(&["anc", "dev"]).command,
         Command::Anc { id, mode: None, .. } if id.0 == "dev"
@@ -2504,4 +2510,145 @@ fn paired_devices_render_as_text_and_json() {
     let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(json["devices"][0]["connected"], true);
     assert!(json["devices"][1]["name"].is_null());
+}
+
+#[test]
+fn bluetooth_addresses_go_to_classic_devices_only_natively() {
+    for id in ["00-00-5e-00-53-01", "00:00:5E:00:53:01"] {
+        assert!(is_classic_address(id), "{id}");
+    }
+    for id in [
+        "dev",
+        "00-00-5e-00-53",
+        "00-00-5e-00-53-0g",
+        "00-00-5e-00-53-01-00",
+        "0000180f-0000-1000-8000-00805f9b34fb",
+    ] {
+        assert!(!is_classic_address(id), "{id}");
+    }
+    let id = DeviceId("00-00-5e-00-53-01".into());
+    let Command::Battery { session, .. } = run_options(&["battery", "dev"]).command else {
+        panic!("battery parses as battery");
+    };
+    let battery = Command::Battery {
+        id: id.clone(),
+        session,
+    };
+    assert!(!is_classic_target(&Source::Mock, &id));
+    assert_eq!(backend_for(&battery, &Source::Mock), "mock");
+    let native = if cfg!(all(feature = "native", target_os = "macos")) {
+        "iobluetooth"
+    } else {
+        "bluest"
+    };
+    assert_eq!(backend_for(&battery, &Source::Native), native);
+}
+
+fn sony_headphone() -> Peer {
+    Peer::Classic(bluevia_core::classic::ClassicDevice {
+        address: "00-00-5e-00-53-01".into(),
+        name: Some("WH-1000XM5".into()),
+        connected: true,
+    })
+}
+
+#[test]
+fn sony_battery_renders_text_and_json() {
+    use bluevia_device::feature::{BatteryComponent, BatteryStatus, Protocol};
+    let component = |name, percent, charging| BatteryComponent {
+        id: None,
+        name: Some(name),
+        percent,
+        charging: Some(charging),
+    };
+    let outcome = Outcome::Battery {
+        device: sony_headphone(),
+        report: BatteryStatus {
+            protocol: Protocol::Sony,
+            components: vec![component("left", 70, false), component("right", 80, true)],
+            raw: h("23 01 46 00 50 01"),
+        },
+        cleanup_error: None,
+    };
+    let mut out = Vec::new();
+    render::outcome(
+        &mut out,
+        &mut Vec::new(),
+        Format::Text,
+        "iobluetooth",
+        &outcome,
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "Device   00-00-5e-00-53-01 (WH-1000XM5)\nSource   Sony protocol (RFCOMM)\n\
+         Left     70%\nRight    80% (charging)\n"
+    );
+    let mut out = Vec::new();
+    render::outcome(
+        &mut out,
+        &mut Vec::new(),
+        Format::Json,
+        "iobluetooth",
+        &outcome,
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["backend"], "iobluetooth");
+    assert_eq!(json["protocol"], "sony");
+    assert_eq!(json["device"]["address"], "00-00-5e-00-53-01");
+    assert_eq!(json["components"][1]["name"], "right");
+    assert_eq!(json["components"][1]["id"], serde_json::Value::Null);
+}
+
+#[test]
+fn sony_noise_renders_text_and_json() {
+    use bluevia_device::feature::{NoiseMode, NoiseStatus, Protocol, ReportedMode};
+    use bluevia_sony::{TableSet, message::parse_noise};
+    let state =
+        |payload| ReportedMode::from_sony(&parse_noise(TableSet::Two, &h(payload)).unwrap());
+    let outcome = Outcome::Anc {
+        device: sony_headphone(),
+        report: NoiseStatus {
+            protocol: Protocol::Sony,
+            requested: Some(NoiseMode::Transparency),
+            previous: Some(state("67 15 01 01 00 02 00 14")),
+            mode: state("67 15 01 01 01 02 00 14"),
+            changed: true,
+        },
+        cleanup_error: None,
+    };
+    let mut out = Vec::new();
+    render::outcome(
+        &mut out,
+        &mut Vec::new(),
+        Format::Text,
+        "iobluetooth",
+        &outcome,
+    )
+    .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "Device   00-00-5e-00-53-01 (WH-1000XM5)\nNoise    transparency (was on)\n"
+    );
+    let mut out = Vec::new();
+    render::outcome(
+        &mut out,
+        &mut Vec::new(),
+        Format::Json,
+        "iobluetooth",
+        &outcome,
+    )
+    .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["protocol"], "sony");
+    assert_eq!(json["mode"], "transparency");
+    assert_eq!(json["reported"], serde_json::Value::Null);
+    assert_eq!(json["raw"], serde_json::json!([0x15, 1, 1, 1, 2, 0, 0x14]));
+    assert_eq!(json["previous"]["mode"], "on");
+
+    // A setting outside the three modes keeps its bytes in the text.
+    let unknown = state("67 18 01 01 02 00 00");
+    assert_eq!(unknown.mode, None);
+    assert_eq!(unknown.describe(), "unknown (01 01 02 00 00)");
 }

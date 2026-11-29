@@ -111,8 +111,8 @@ pub fn outcome(
                 report,
                 cleanup_error,
             } => {
-                writeln!(out, "Device   {}", device.id.0)?;
-                let note = match (report.requested, report.previous, report.changed) {
+                writeln!(out, "Device   {}", device.label())?;
+                let note = match (report.requested, &report.previous, report.changed) {
                     (Some(_), Some(previous), true) => format!(" (was {})", previous.describe()),
                     (Some(_), _, false) => " (already set; not changed)".to_owned(),
                     _ => String::new(),
@@ -131,8 +131,9 @@ pub fn outcome(
                 let source = match report.protocol {
                     crate::battery::Protocol::Opo => "OPO protocol (OnePlus/OPPO)",
                     crate::battery::Protocol::BatteryService => "Battery Service (180f)",
+                    crate::battery::Protocol::Sony => "Sony protocol (RFCOMM)",
                 };
-                writeln!(out, "Device   {}", device.id.0)?;
+                writeln!(out, "Device   {}", device.label())?;
                 writeln!(out, "Source   {source}")?;
                 for component in &report.components {
                     let label = match (component.name, component.id) {
@@ -227,17 +228,24 @@ pub fn outcome(
             report,
             cleanup_error,
         } => {
-            let reported = |r: crate::anc::Reported| json!({ "mode": r.mode.map(|m| m.name()), "reported": r.raw });
+            // `reported` is OPO's single mode byte; `raw` holds the reported bytes of any
+            // protocol (Sony: the noise-control type and its values).
+            let is_opo = report.protocol == crate::battery::Protocol::Opo;
+            let byte = |r: &crate::anc::Reported| {
+                if is_opo { r.raw.first().copied() } else { None }
+            };
+            let reported = |r: &crate::anc::Reported| json!({ "mode": r.mode.map(|m| m.name()), "reported": byte(r), "raw": r.raw });
             json!({
                 "schema_version": SCHEMA_VERSION,
                 "backend": backend,
                 "device": device,
                 "complete": cleanup_error.is_none(),
-                "protocol": "opo",
+                "protocol": report.protocol.code(),
                 "requested": report.requested.map(|m| m.name()),
-                "previous": report.previous.map(reported),
+                "previous": report.previous.as_ref().map(reported),
                 "mode": report.mode.mode.map(|m| m.name()),
-                "reported": report.mode.raw,
+                "reported": byte(&report.mode),
+                "raw": report.mode.raw,
                 "changed": report.changed,
                 "cleanup_error": cleanup_error,
             })
