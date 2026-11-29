@@ -93,21 +93,69 @@ reflect what was observed, not device behavior: they do not react to writes,
 so the CLI refuses `write` under `--replay`. A protocol engine that accepts
 bytes and explicit time can consume the same captures directly.
 
-## Classic Bluetooth is a separate next step
+## Multiple devices: byte links, sans-IO sessions, drivers
 
-The reviewed Sony, OPPO and SoundPEATS implementations demonstrate RFCOMM byte
-streams, SDP service selection, partial frames and model-specific startup
-sequences. GATT characteristics must not be presented as a fake serial socket.
-Add a separate byte-stream transport when a concrete first device requires it:
-IOBluetooth on macOS, BlueR on Linux, and a native Windows adapter. Do not create
-empty platform crates or promise iOS access to the same Classic control path.
+Decided after OnePlus/OPPO (OPO) support worked over GATT and Sony (RFCOMM) became
+the next target. Before this, protocol flow lived in the CLI (`opo_link`,
+`battery`, `anc`, `gestures`), each command chose its protocol itself, and only
+GATT existed as a transport.
+
+Layers, bottom up:
+
+```
+bluevia-cli            battery / noise / gestures / devices: speaks only features
+bluevia-device         feature model, driver registry and detection, session runner
+bluevia-opo, -sony …   protocol codecs and sans-IO sessions: bytes and time in, actions out
+ByteLink               send bytes, receive byte chunks, close
+GattLink · RfcommLink  a write + notify characteristic pair · a serial channel
+bluevia-bluest, bluevia-iobluetooth (macOS RFCOMM), later Linux/Windows backends
+```
+
+- **ByteLink** (`bluevia-core`): `send`, `receive` (chunks split or joined
+  arbitrarily, `None` when closed) and `close`. This refines the earlier rule
+  that GATT must not pose as a serial socket: the GATT API stays as it is for
+  `inspect`, `read`, `watch` and `exchange`. `GattLink` exists only for
+  protocols that are themselves defined as a byte stream over either transport
+  and reassemble their own frames. OPO is one: HeyMelody runs it over RFCOMM on
+  Android and over a characteristic pair on iOS.
+- **Sessions** (protocol crates): pure state machines with explicit time, as
+  planned above. `request(request, now)`, `on_bytes(bytes, now)` and
+  `on_time(now)` return actions: send bytes, wake at a time, or finish a request
+  with a result. Opening handshakes, request/reply matching, read-back
+  verification, acknowledgements and resends live here and are tested with
+  captured bytes and simulated time, without hardware or a runtime.
+- **Runner**: the only async glue. It feeds a session from a `ByteLink` and a
+  clock and executes its actions. It moves into `bluevia-device` with the
+  feature model.
+- **Feature model and drivers** (`bluevia-device`): brand-independent requests
+  and results (battery, noise mode, gestures, later equalizer). A driver detects
+  devices from what is known without sending anything (name, GATT and SDP
+  services, vendor/product ID) and opens the transport and session. Feature
+  availability comes from the device itself (OPO's capability bitmap, Sony's
+  support-function list), not from copied model catalogs.
+- **Platform code** stays thin. `unsafe` is forbidden everywhere except in
+  platform crates that need FFI (planned: `bluevia-iobluetooth` for RFCOMM on
+  macOS); each `unsafe` block there carries a justification.
+
+Migration, each step keeping hardware-verified frames byte for byte:
+
+1. `ByteLink` and `GattLink`; move the OPO session out of the CLI into
+   `bluevia-opo` as a sans-IO session, driven by a runner in the CLI.
+2. `bluevia-device`: feature model, driver registry and runner; drivers for OPO
+   and the standard Battery Service; generic CLI commands with unchanged output.
+3. RFCOMM on macOS (`bluevia-iobluetooth`) as a second `ByteLink`.
+4. `bluevia-sony`: protocol query and support functions first, then battery and
+   noise control.
+
+The Classic transports follow the reviewed implementations: SDP service
+selection, partial frames and model-specific startup sequences. RFCOMM backends
+are added per platform when a device needs them: IOBluetooth on macOS, BlueR on
+Linux, a native Windows adapter. iOS offers no access to the same Classic control
+path.
 
 ## Next milestones
 
-1. Run the inspector on a real device, record model/firmware and available GATT
-   services, and check permission, timeout, disconnect and subscription cleanup.
-2. Identify the EchoBuds Plus control transport from device evidence. Gadgetbridge's
-   HiTune Max 5c implementation is a lead for another model, not compatibility proof.
-3. Add notification inspection and capture/replay fixtures with provenance.
-4. Implement one independently tested device protocol outside `bluevia-core`.
-5. Validate Linux/Windows, then add app lifecycle and UniFFI bindings for Swift/Kotlin.
+1. Finish the migration above, then add Sony over RFCOMM on macOS.
+2. Use devices the OS already holds (headphones connected for audio) from every
+   command, and verify which protocols answer over such connections.
+3. Validate Linux/Windows, then add app lifecycle and UniFFI bindings for Swift/Kotlin.

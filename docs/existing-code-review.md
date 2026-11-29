@@ -57,7 +57,39 @@ Use Bluest 0.6.9 for the first native BLE backend. Keep Bluevia interfaces indep
 
 ### PairFree
 
-[Inspected source](https://github.com/Omega-Destroyer/PairFree/blob/643a992a3025d393d800dba4c6dc2008077f05c6/android/core/src/main/kotlin/io/github/omegadestroyer/pairfree/bluetooth/ControlLink.kt). Control-link interface separates byte flow from connect/send/close and permits aborting a pending connect. Useful lifecycle requirements for a future headphone layer; not a generic GATT API.
+Android and Windows app for earbuds of many brands, including a full OnePlus/OPPO
+implementation derived from HeyMelody 117.6.6. The first review inspected only
+[ControlLink.kt](https://github.com/Omega-Destroyer/PairFree/blob/643a992a3025d393d800dba4c6dc2008077f05c6/android/core/src/main/kotlin/io/github/omegadestroyer/pairfree/bluetooth/ControlLink.kt)
+for connection lifecycle and missed the device support; it was revisited after
+bluevia had independently reverse-engineered parts of the same protocol from
+hardware captures. Files read at the same pinned commit:
+`docs/devices/oneplus.md`, `docs/oneplus/CAPABILITIES.md`,
+`data/oneplus/commands.json`, `data/oneplus/devices.json` and
+`android/protocol/.../oneplus/OneplusPacket.kt` and `OneplusSession.kt`.
+
+Findings that changed bluevia:
+
+- Wire layout: `aa`, a one- or two-byte varint length, a fragment kind (low two
+  bits: single, first, middle, last), a reserved byte, a fragment index on
+  fragments, then a 16-bit little-endian command (bit 15 marks replies),
+  sequence, 16-bit payload length and payload. bluevia had assumed one-byte
+  lengths, unfragmented frames and separate "category/command" bytes.
+- The request bluevia called HELLO is the capability query (`0x0100`); its reply
+  is a capability bitmap, not a device secret.
+- Command numbers for battery, keys (gestures), typed noise read, noise set,
+  equalizer, switches and more; PairFree opens sessions without any
+  registration token.
+- A model catalog with HeyMelody product ids. It lists OnePlus Nord Buds 4 as
+  `067014` (matching the bytes bluevia read from the buds) and OPPO Enco Air4
+  as `069010`. Per its README, only OnePlus Buds 4 and OPPO Enco Buds2 Pro had
+  user reports; everything else was checked virtually or not at all.
+- Transport: the serial channel (RFCOMM) on Android and Windows. There is no
+  macOS client; bluevia's GATT transport over BLE and over macOS's existing
+  connections is complementary.
+
+Reuse boundary: GPL-3.0. bluevia reimplements protocol facts (layout, command
+numbers, bit meanings) with attribution and includes no PairFree code, data files
+or catalog. Using the catalog itself would require a separate licensing decision.
 
 ### BudsControl
 
