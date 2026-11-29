@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push supersedes a run that is still going, so the single
+# self-hosted runner does not work through a backlog.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # Self-hosted on raspberry2 (ARM64, Debian 13; user gh-runner, no sudo,
+    # outbound HTTPS only). The BlueZ backend (bluer, via bluest) links
+    # libdbus, so libdbus-1-dev is preinstalled there.
+    runs-on: [self-hosted, raspberry2]
+    # One runner: a hung job would otherwise block CI for GitHub's 6-hour limit.
+    # A cold build on the Pi takes far longer than an incremental one.
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # rustup lives in gh-runner's home; the toolchain itself comes from
+      # rust-toolchain.toml. Build output is kept outside the workspace,
+      # which checkout cleans, so later runs build incrementally.
+      - name: Set up Rust
+        run: |
+          if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
+          fi
+          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
+          echo "CARGO_TARGET_DIR=$HOME/.cache/bluevia/target" >>"$GITHUB_ENV"
+          "$HOME/.cargo/bin/rustup" toolchain install
+          "$HOME/.cargo/bin/rustup" show active-toolchain
+
+      # fmt check, clippy -D warnings, build, tests, tests without the native backend
+      - name: Checks
+        run: make check
