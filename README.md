@@ -133,6 +133,7 @@ cargo run -p bluevia-cli --no-default-features -- --mock scan
 | OnePlus Nord Buds 4 | `battery` (left, right, case, charging) | BLE, OPO service `0000079a-…`, no pairing | Hardware: capability and battery queries answered, buds out of and inside the open case; captures in the gitignored `captures/` |
 | OnePlus Nord Buds 4 | `gestures` (read only) | same | Query and 24-entry reply captured from HeyMelody on iOS, matched against its gesture screen; not yet sent by bluevia |
 | OnePlus Nord Buds 4 | `anc` (on, transparency, off) | same, no token | Frames captured from HeyMelody on iOS; bluevia set all three modes over BLE and read each back |
+| OnePlus Nord Buds 4 | `monitor`: live battery and noise mode, including the buds' own noise pushes (`0x0204`) | the identity macOS holds connected (shown as held in `scan`); another advertised identity connects but never answers | Hardware: battery and noise read in 0.6 s, each press-and-hold reported within milliseconds (sent twice by the buds, shown once) |
 | Sony WH-1000XM5 (and other Sony models) | `battery`, `anc` (noise cancelling, ambient sound, off) | RFCOMM on macOS, Sony service `956c7b26-…` (else `96cc203e-…`), paired device | None yet: built from PairFree's documented facts and tested against constructed frames only |
 
 The OPO protocol is HeyMelody's: frames start with `aa`, a varint length and a

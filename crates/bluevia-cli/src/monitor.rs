@@ -115,6 +115,25 @@ async fn open_classic(_: &DeviceId, _: Session, _: Arc<TokioTimer>) -> Result<Op
     unreachable!("Classic targets exist only on macOS with the native backend")
 }
 
+/// Whether two states show the same values, ignoring when each value arrived.
+fn same_values(a: &DeviceState, b: &DeviceState) -> bool {
+    fn untimed(state: &DeviceState) -> DeviceState {
+        let mut state = state.clone();
+        for at in [
+            state.battery.as_mut().map(|v| &mut v.at),
+            state.noise.as_mut().map(|v| &mut v.at),
+            state.gestures.as_mut().map(|v| &mut v.at),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *at = Duration::ZERO;
+        }
+        state
+    }
+    untimed(a) == untimed(b)
+}
+
 /// Why a read did not succeed, for a note.
 fn note(feature: &str, error: &Error) -> String {
     match error.kind {
@@ -187,8 +206,9 @@ pub async fn monitor(
         }
         tokio::select! {
             changed = changes.changed() => match changed {
-                // Updates that leave the visible state as it was are not repeated.
-                Some(state) if last.as_ref() == Some(&state) => {}
+                // Updates that leave the visible state as it was are not repeated, such as
+                // a report the device sends twice in a row (Nord Buds 4 do).
+                Some(state) if last.as_ref().is_some_and(|last| same_values(last, &state)) => {}
                 Some(state) => {
                     emit(MonitorEvent::State { elapsed: started.elapsed(), state: &state }, &mut summary);
                     last = Some(state);
@@ -245,4 +265,35 @@ pub async fn monitor(
         }
     }
     summary
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bluevia_device::feature::ReportedMode;
+    use bluevia_device::{Observed, Origin};
+
+    fn with_noise(raw: u8, at_ms: u64) -> DeviceState {
+        DeviceState {
+            noise: Some(Observed {
+                value: ReportedMode::from_opo(raw),
+                origin: Origin::Report,
+                at: Duration::from_millis(at_ms),
+            }),
+            ..DeviceState::default()
+        }
+    }
+
+    #[test]
+    fn a_repeated_report_is_the_same_state_but_a_new_mode_is_not() {
+        // Nord Buds 4 send each noise push twice, about a millisecond apart.
+        assert!(same_values(
+            &with_noise(0x04, 33758),
+            &with_noise(0x04, 33760)
+        ));
+        assert!(!same_values(
+            &with_noise(0x04, 33758),
+            &with_noise(0x10, 38733)
+        ));
+    }
 }

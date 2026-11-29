@@ -266,7 +266,12 @@ Steps, each keeping the CLI and all tests working:
    its support-function list; OPO's from the GATT services, since the meaning
    of its capability bits is not known. `bluevia monitor` shows the live state
    (text or NDJSON); verified with the mock, a scripted OPO connection and a
-   scripted Sony headphone, not yet on hardware.
+   scripted Sony headphone, and on OnePlus Nord Buds 4 (2026-11-29): over the
+   identity macOS holds, battery and noise were read in 0.6 s, and each
+   press-and-hold arrived as a noise report (`0x0204` subtype `03`), sent twice
+   by the buds about 1 ms apart; `monitor` shows a change once, ignoring
+   arrival times. Another advertised identity of the same buds connected but
+   never answered.
 3. Done: `bluevia_device::discovery` holds scanning, finding a device (OS-held
    first, then advertisements), the OS-held lookup services, merging held
    devices into scan results, the name filter, paired Classic devices, and
