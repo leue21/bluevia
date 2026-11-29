@@ -95,7 +95,12 @@ pub fn outcome(
                         (None, Some(id)) => format!("Part {id}"),
                         (None, None) => "Battery".to_owned(),
                     };
-                    writeln!(out, "{label:<8} {}%", component.percent)?;
+                    let charging = if component.charging == Some(true) {
+                        " (charging)"
+                    } else {
+                        ""
+                    };
+                    writeln!(out, "{label:<8} {}%{charging}", component.percent)?;
                 }
                 if let Some(error) = cleanup_error {
                     writeln!(out, "\nDisconnect error: {}", error.message)?;
@@ -147,7 +152,14 @@ pub fn outcome(
             "components": report
                 .components
                 .iter()
-                .map(|c| json!({ "id": c.id, "name": c.name, "percent": c.percent }))
+                .map(|c| {
+                    json!({
+                        "id": c.id,
+                        "name": c.name,
+                        "percent": c.percent,
+                        "charging": c.charging,
+                    })
+                })
                 .collect::<Vec<_>>(),
             "raw": report.raw,
             "cleanup_error": cleanup_error,

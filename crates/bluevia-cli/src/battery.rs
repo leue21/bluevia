@@ -2,6 +2,7 @@
 
 use crate::args::{Target, format_duration};
 use crate::commands::{bounded, check_write_mode, select, write_once};
+use crate::render::hex;
 use bluevia_core::*;
 use bluevia_opo as opo;
 use futures_util::StreamExt;
@@ -33,6 +34,8 @@ pub struct Component {
     /// Inferred meaning of `id`, when known.
     pub name: Option<&'static str>,
     pub percent: u8,
+    /// Inferred from the OPO level byte; `None` when the source does not report it.
+    pub charging: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,6 +102,7 @@ async fn query_battery_service(services: &[Service<'_>], limit: Duration) -> Res
             id: None,
             name: None,
             percent,
+            charging: None,
         }],
         raw,
     })
@@ -145,8 +149,12 @@ async fn query_opo(services: &[Service<'_>], limit: Duration) -> Result<BatteryR
         limit,
     )
     .await?;
-    let levels = opo::parse_battery(&frame.payload)
-        .map_err(|error| Error::new(ErrorKind::Backend, format!("battery reply: {error}")))?;
+    let levels = opo::parse_battery(&frame.payload).map_err(|error| {
+        Error::new(
+            ErrorKind::Backend,
+            format!("battery reply: {error}; raw reply: {}", hex(&raw)),
+        )
+    })?;
     Ok(BatteryReport {
         protocol: Protocol::Opo,
         components: levels
@@ -155,6 +163,7 @@ async fn query_opo(services: &[Service<'_>], limit: Duration) -> Result<BatteryR
                 id: Some(level.component),
                 name: level.name(),
                 percent: level.percent,
+                charging: Some(level.charging),
             })
             .collect(),
         raw,

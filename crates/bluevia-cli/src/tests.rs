@@ -1941,3 +1941,67 @@ async fn battery_reports_devices_without_a_battery_source() {
     assert!(parse_args(&["battery", "dev", "--format", "ndjson"]).is_err());
     assert!(parse_args(&["battery", "dev", "--read-all"]).is_err());
 }
+
+fn fake_answering_battery_with(reply: Vec<u8>) -> Arc<OpoFake> {
+    Arc::new(OpoFake {
+        replies: vec![
+            (bluevia_opo::HELLO.to_vec(), vec![NORD_HELLO_REPLY.to_vec()]),
+            (bluevia_opo::battery_query(), vec![reply]),
+        ],
+        ..OpoFake::default()
+    })
+}
+
+#[tokio::test]
+async fn battery_shows_the_inferred_charging_bit() {
+    // Left reports 0xe4 (charging bit + 100), right 0x64, case 0x32.
+    let reply = vec![
+        0xaa, 0x0f, 0x00, 0x00, 0x06, 0x81, 0x25, 0x08, 0x00, 0x00, 0x03, 0x01, 0xe4, 0x02, 0x64,
+        0x03, 0x32,
+    ];
+    let report = crate::battery::query(
+        &OpoConnection(fake_answering_battery_with(reply)),
+        true,
+        LIMIT,
+    )
+    .await
+    .unwrap();
+    let outcome = Outcome::Battery {
+        device: Box::new(advertised("dev").advertisement),
+        report,
+        cleanup_error: None,
+    };
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Text, "bluest", &outcome).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Left     100% (charging)\n"), "{text}");
+    assert!(text.contains("Right    100%\n"));
+    assert!(text.contains("Case     50%\n"));
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "bluest", &outcome).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["components"][0]["charging"], true);
+    assert_eq!(json["components"][1]["charging"], false);
+}
+
+#[tokio::test]
+async fn unparsable_battery_replies_keep_their_raw_bytes() {
+    let reply = vec![
+        0xaa, 0x0b, 0x00, 0x00, 0x06, 0x81, 0x25, 0x04, 0x00, 0x00, 0x01, 0x01, 0xff,
+    ];
+    let error = crate::battery::query(
+        &OpoConnection(fake_answering_battery_with(reply)),
+        true,
+        LIMIT,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Backend);
+    assert!(
+        error
+            .context
+            .contains("raw reply: aa 0b 00 00 06 81 25 04 00 00 01 01 ff"),
+        "{}",
+        error.context
+    );
+}

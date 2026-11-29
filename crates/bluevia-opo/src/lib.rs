@@ -154,7 +154,12 @@ pub fn battery_query() -> Vec<u8> {
 pub struct BatteryLevel {
     pub component: u8,
     pub percent: u8,
+    /// Bit 7 of the level byte, *inferred* to mean charging: observed as `0xe4` (bit 7 plus
+    /// 100) on Nord Buds 4 sitting in their case, versus `0x64` while out of it.
+    pub charging: bool,
 }
+
+const CHARGING_BIT: u8 = 0x80;
 
 impl BatteryLevel {
     pub fn name(&self) -> Option<&'static str> {
@@ -171,8 +176,15 @@ impl BatteryLevel {
 pub enum BatteryError {
     Empty,
     Status(u8),
-    Truncated { count: usize, bytes: usize },
-    OutOfRange(BatteryLevel),
+    Truncated {
+        count: usize,
+        bytes: usize,
+    },
+    /// The level byte, after removing the charging bit, exceeds 100.
+    OutOfRange {
+        component: u8,
+        raw: u8,
+    },
 }
 
 impl fmt::Display for BatteryError {
@@ -184,10 +196,10 @@ impl fmt::Display for BatteryError {
                 f,
                 "battery reply announces {count} entries but has {bytes} entry bytes"
             ),
-            Self::OutOfRange(level) => write!(
+            Self::OutOfRange { component, raw } => write!(
                 f,
-                "component {} reports {} percent",
-                level.component, level.percent
+                "component {component} reports level byte {raw:#04x}, which is over 100 percent \
+                 even without the charging bit"
             ),
         }
     }
@@ -195,8 +207,9 @@ impl fmt::Display for BatteryError {
 
 impl std::error::Error for BatteryError {}
 
-/// Parses a battery reply payload: `status count (component percent){count}`.
-/// The status byte meaning (`0x00` = OK) is *inferred*.
+/// Parses a battery reply payload: `status count (component level){count}`, where `level`
+/// is a percentage in bits 0-6 plus the charging bit. The status byte meaning
+/// (`0x00` = OK) is *inferred*.
 pub fn parse_battery(payload: &[u8]) -> Result<Vec<BatteryLevel>, BatteryError> {
     let (&status, rest) = payload.split_first().ok_or(BatteryError::Empty)?;
     if status != 0 {
@@ -213,15 +226,16 @@ pub fn parse_battery(payload: &[u8]) -> Result<Vec<BatteryLevel>, BatteryError> 
     entries
         .chunks(2)
         .map(|pair| {
-            let level = BatteryLevel {
-                component: pair[0],
-                percent: pair[1],
-            };
-            if level.percent > 100 {
-                Err(BatteryError::OutOfRange(level))
-            } else {
-                Ok(level)
+            let (component, raw) = (pair[0], pair[1]);
+            let percent = raw & !CHARGING_BIT;
+            if percent > 100 {
+                return Err(BatteryError::OutOfRange { component, raw });
             }
+            Ok(BatteryLevel {
+                component,
+                percent,
+                charging: raw & CHARGING_BIT != 0,
+            })
         })
         .collect()
 }
@@ -259,10 +273,38 @@ mod tests {
         assert!(!battery.answers(CATEGORY_BATTERY, HELLO_SEQUENCE));
         assert_eq!(battery.encode().unwrap(), BATTERY_REPLY);
         let levels = parse_battery(&battery.payload).unwrap();
-        let named: Vec<_> = levels.iter().map(|l| (l.name(), l.percent)).collect();
+        let named: Vec<_> = levels
+            .iter()
+            .map(|l| (l.name(), l.percent, l.charging))
+            .collect();
         assert_eq!(
             named,
-            [(Some("left"), 100), (Some("right"), 100), (Some("case"), 0)]
+            [
+                (Some("left"), 100, false),
+                (Some("right"), 100, false),
+                (Some("case"), 0, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn charging_bit_is_separated_from_the_percentage() {
+        // 0xe4 was reported for a bud in its case on Nord Buds 4.
+        let levels = parse_battery(&[0x00, 0x02, 0x01, 0xe4, 0x03, 0x32]).unwrap();
+        assert_eq!(
+            levels,
+            [
+                BatteryLevel {
+                    component: 1,
+                    percent: 100,
+                    charging: true
+                },
+                BatteryLevel {
+                    component: 3,
+                    percent: 50,
+                    charging: false
+                },
+            ]
         );
     }
 
@@ -309,14 +351,26 @@ mod tests {
             parse_battery(&[0x00, 0x02, 0x01, 0x64]),
             Err(BatteryError::Truncated { count: 2, bytes: 2 })
         );
-        assert!(matches!(
+        assert_eq!(
             parse_battery(&[0x00, 0x01, 0x01, 0x65]),
-            Err(BatteryError::OutOfRange(_))
-        ));
+            Err(BatteryError::OutOfRange {
+                component: 1,
+                raw: 0x65
+            })
+        );
+        // The charging bit is removed before the range check.
+        assert_eq!(
+            parse_battery(&[0x00, 0x01, 0x01, 0xe5]),
+            Err(BatteryError::OutOfRange {
+                component: 1,
+                raw: 0xe5
+            })
+        );
         assert_eq!(parse_battery(&[0x00, 0x00]), Ok(vec![]));
         let unknown = BatteryLevel {
             component: 9,
             percent: 5,
+            charging: false,
         };
         assert_eq!(unknown.name(), None);
     }

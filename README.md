@@ -117,7 +117,9 @@ The OPO frame layout and command bytes come from a public write-up for the
 OnePlus Nord Buds 3 Pro; only the frames listed above have been sent to real
 hardware. Component names (left/right/case) are inferred from one reply. No
 settings commands are implemented: changing a setting needs an authentication
-step whose token is unknown for this model.
+step whose token is unknown for this model. A level byte's top bit is read as
+"charging" (`0xe4` = charging, 100 %), inferred from one reply while the buds
+sat in their case. Unparsable replies are reported with their raw bytes.
 
 ## Offline replay
 
