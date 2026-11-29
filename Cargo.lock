@@ -127,6 +127,7 @@ dependencies = [
  "bluevia-bluest",
  "bluevia-core",
  "bluevia-device",
+ "bluevia-iobluetooth",
  "bluevia-mock",
  "bluevia-opo",
  "futures-util",
@@ -152,6 +153,16 @@ dependencies = [
  "bluevia-mock",
  "bluevia-opo",
  "futures-util",
+]
+
+[[package]]
+name = "bluevia-iobluetooth"
+version = "0.1.0"
+dependencies = [
+ "bluevia-core",
+ "objc2",
+ "objc2-foundation",
+ "objc2-io-bluetooth",
 ]
 
 [[package]]
@@ -604,6 +615,17 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-io-bluetooth"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "558b52e7b77f6a68e1e2cc700ff2266779ede47bacb260a33d363b9a623cc761"
+dependencies = [
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-foundation",
 ]
 
 [[package]]

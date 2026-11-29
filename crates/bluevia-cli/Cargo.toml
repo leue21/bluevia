@@ -16,6 +16,7 @@ bluevia-mock.workspace = true
 bluevia-opo.workspace = true
 bluevia-device.workspace = true
 bluevia-bluest = { workspace = true, optional = true }
+bluevia-iobluetooth = { workspace = true, optional = true }
 futures-util.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,7 +24,7 @@ tokio = { workspace = true, features = ["signal"] }
 
 [features]
 default = ["native"]
-native = ["dep:bluevia-bluest"]
+native = ["dep:bluevia-bluest", "dep:bluevia-iobluetooth"]
 
 [lints]
 workspace = true

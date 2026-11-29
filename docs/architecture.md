@@ -146,7 +146,11 @@ Migration, each step keeping hardware-verified frames byte for byte:
    caller-provided `Timer`, so the crate needs no async runtime; the CLI passes
    a Tokio timer. Drivers recognise devices by GATT services for now; profiles
    with SDP services and vendor/product IDs arrive with the RFCOMM transport.
-3. RFCOMM on macOS (`bluevia-iobluetooth`) as a second `ByteLink`.
+3. In progress: `bluevia-iobluetooth` implements `ClassicAdapter` (paired devices,
+   SDP channel lookup, RFCOMM channels as `ByteLink`) on one worker thread that
+   owns all IOBluetooth objects and runs their run loop. Listing paired devices
+   is verified on hardware; opening, writing and closing RFCOMM channels are not
+   yet. Closing only ends a baseband connection that opening created.
 4. `bluevia-sony`: protocol query and support functions first, then battery and
    noise control.
 

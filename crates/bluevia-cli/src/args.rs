@@ -32,6 +32,7 @@ pub enum Topic {
     Battery,
     Anc,
     Gestures,
+    Paired,
 }
 
 /// A characteristic addressed by type. Matches must be unique on the device.
@@ -98,6 +99,9 @@ pub enum Command {
         id: DeviceId,
         session: Session,
     },
+    Paired {
+        timeout: Duration,
+    },
 }
 
 /// Where devices come from.
@@ -141,6 +145,7 @@ impl Topic {
             Self::Battery => "bluevia help battery",
             Self::Anc => "bluevia help anc",
             Self::Gestures => "bluevia help gestures",
+            Self::Paired => "bluevia help paired",
         }
     }
 
@@ -156,6 +161,7 @@ impl Topic {
             Self::Battery => BATTERY_HELP,
             Self::Anc => ANC_HELP,
             Self::Gestures => GESTURES_HELP,
+            Self::Paired => PAIRED_HELP,
         }
     }
 
@@ -171,6 +177,7 @@ impl Topic {
             Self::Battery => "battery",
             Self::Anc => "anc",
             Self::Gestures => "gestures",
+            Self::Paired => "paired",
         }
     }
 
@@ -185,6 +192,7 @@ impl Topic {
             "battery" => Some(Self::Battery),
             "anc" => Some(Self::Anc),
             "gestures" => Some(Self::Gestures),
+            "paired" => Some(Self::Paired),
             _ => None,
         }
     }
@@ -208,6 +216,7 @@ impl Topic {
             }
             Self::Exchange => SESSION.contains(&flag) || matches!(flag, "--script" | "--dry-run"),
             Self::Battery | Self::Anc | Self::Gestures => SESSION.contains(&flag),
+            Self::Paired => flag == "--timeout",
             Self::General => false,
         }
     }
@@ -235,6 +244,7 @@ Commands:
   battery    Show battery levels (OPO protocol or Battery Service)
   anc        Show or set noise control (OPO protocol)
   gestures   Show tap-gesture assignments (OPO protocol)
+  paired     List Classic Bluetooth devices paired with this computer (macOS)
   help       Show help for a command
 
 Global options:
@@ -397,6 +407,20 @@ Examples:
       --hex '01 02 ff' --mode with-response
   bluevia --format json write '<device-id>' --service <uuid> \\
       --characteristic <uuid> --hex 00 --mode without-response
+";
+
+const PAIRED_HELP: &str = "\
+Usage: bluevia paired [--timeout D]
+
+List the Classic Bluetooth (BR/EDR) devices paired with this computer: address,
+name and whether the OS is connected to each right now. Asks the OS only;
+nothing is sent to any device. Classic devices are the ones reached over RFCOMM
+serial channels (for example Sony headphones). macOS only for now; unavailable
+with --mock and --replay.
+
+Examples:
+  bluevia paired
+  bluevia --format json paired
 ";
 
 const GESTURES_HELP: &str = "\
@@ -679,7 +703,7 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
     };
     if matches!(
         topic,
-        Topic::Write | Topic::Exchange | Topic::Anc | Topic::Gestures
+        Topic::Write | Topic::Exchange | Topic::Anc | Topic::Gestures | Topic::Paired
     ) && matches!(source, Source::Replay(_))
     {
         return Err(usage(format!(
@@ -714,7 +738,10 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
         _ => rest,
     };
     let id = match (topic, rest) {
-        (Topic::Scan, []) => None,
+        (Topic::Scan | Topic::Paired, []) => None,
+        (Topic::Paired, [extra, ..]) => {
+            return Err(usage(format!("paired takes no arguments, got {extra}")));
+        }
         (Topic::Scan, [extra, ..]) => {
             return Err(usage(format!("scan takes no arguments, got {extra}")));
         }
@@ -784,6 +811,7 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
                 usage("write requires --mode with-response or --mode without-response".into())
             })?,
         },
+        (Topic::Paired, _) => Command::Paired { timeout },
         (Topic::Battery, Some(id)) => Command::Battery { id, session },
         (Topic::Gestures, Some(id)) => Command::Gestures { id, session },
         (Topic::Anc, Some(id)) => Command::Anc {

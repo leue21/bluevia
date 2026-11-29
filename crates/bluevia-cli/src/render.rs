@@ -23,6 +23,28 @@ pub fn outcome(
     if format == Format::Text {
         return match outcome {
             Outcome::Scan { devices } => scan_text(out, status, backend, devices),
+            Outcome::Paired { devices } => {
+                let width = devices
+                    .iter()
+                    .map(|d| d.address.len())
+                    .max()
+                    .unwrap_or(0)
+                    .max("ADDRESS".len());
+                if !devices.is_empty() {
+                    writeln!(out, "{:<width$}  {:<4}  NAME", "ADDRESS", "CONN")?;
+                }
+                for device in devices {
+                    let connected = if device.connected { "yes" } else { "no" };
+                    writeln!(
+                        out,
+                        "{:<width$}  {connected:<4}  {}",
+                        device.address,
+                        device.name.as_deref().unwrap_or("-")
+                    )?;
+                }
+                let plural = if devices.len() == 1 { "" } else { "s" };
+                writeln!(status, "{} paired device{plural}", devices.len())
+            }
             Outcome::Inspect { device, report } => inspect_text(out, backend, device, report),
             Outcome::Read {
                 device,
@@ -141,6 +163,9 @@ pub fn outcome(
     let value = match outcome {
         Outcome::Scan { devices } => {
             json!({ "schema_version": SCHEMA_VERSION, "backend": backend, "devices": devices })
+        }
+        Outcome::Paired { devices } => {
+            json!({ "schema_version": SCHEMA_VERSION, "backend": "iobluetooth", "devices": devices })
         }
         Outcome::Inspect { device, report } => json!({
             "schema_version": SCHEMA_VERSION,

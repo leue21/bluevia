@@ -12,6 +12,9 @@ pub enum Outcome {
     Scan {
         devices: Vec<Advertisement>,
     },
+    Paired {
+        devices: Vec<bluevia_core::classic::ClassicDevice>,
+    },
     Inspect {
         device: Box<Advertisement>,
         report: InspectionReport,
@@ -50,7 +53,7 @@ pub enum Outcome {
 impl Outcome {
     pub fn complete(&self) -> bool {
         match self {
-            Self::Scan { .. } => true,
+            Self::Scan { .. } | Self::Paired { .. } => true,
             Self::Inspect { report, .. } => report.complete(),
             Self::Read { cleanup_error, .. }
             | Self::Write { cleanup_error, .. }
@@ -88,6 +91,7 @@ pub fn backend_name(source: &Source) -> &'static str {
 /// Runs every command except `watch`, which streams; see [`crate::watch`].
 pub async fn execute(command: Command, source: &Source) -> std::result::Result<Outcome, Failure> {
     match command {
+        Command::Paired { timeout } => paired(source, timeout).await,
         Command::Scan {
             filter,
             name,
@@ -448,6 +452,32 @@ pub async fn scan(
 }
 
 /// Scans until `id` advertises, then stops scanning by dropping the stream.
+async fn paired(source: &Source, limit: Duration) -> std::result::Result<Outcome, Failure> {
+    if !matches!(source, Source::Native) {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "paired lists real paired devices and is unavailable with --mock or --replay",
+        )
+        .into());
+    }
+    #[cfg(all(feature = "native", target_os = "macos"))]
+    {
+        use bluevia_core::classic::ClassicAdapter;
+        let adapter = bluevia_iobluetooth::IoBluetoothAdapter;
+        let devices = bounded(limit, "list paired devices", adapter.paired()).await?;
+        Ok(Outcome::Paired { devices })
+    }
+    #[cfg(not(all(feature = "native", target_os = "macos")))]
+    {
+        let _ = limit;
+        Err(Error::new(
+            ErrorKind::Unsupported,
+            "Classic Bluetooth is implemented on macOS only (with the native backend)",
+        )
+        .into())
+    }
+}
+
 /// Adds devices the OS holds to scan results: an advertising device is marked
 /// `system_connected`, a silent one is appended with what the OS knows about it.
 pub fn merge_held(devices: &mut Vec<Advertisement>, held: Vec<DiscoveredDevice>) {

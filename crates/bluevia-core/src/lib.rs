@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, future::Future, pin::Pin};
 pub use uuid::Uuid;
 
+pub mod classic;
 pub mod link;
 pub mod ownership;
 

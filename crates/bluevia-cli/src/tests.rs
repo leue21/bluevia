@@ -2443,3 +2443,65 @@ fn advertisements_from_older_captures_default_to_not_held() {
     .unwrap();
     assert!(!advertisement.system_connected);
 }
+
+#[test]
+fn parses_paired_options() {
+    assert!(matches!(
+        run_options(&["paired"]).command,
+        Command::Paired { timeout } if timeout == Duration::from_secs(10)
+    ));
+    for args in [
+        vec!["paired", "extra"],
+        vec!["paired", "--name", "x"],
+        vec!["--replay", "x.json", "paired"],
+    ] {
+        assert!(parse_args(&args).is_err(), "accepted {args:?}");
+    }
+}
+
+#[tokio::test]
+async fn paired_is_refused_for_synthetic_sources() {
+    let failure = execute(
+        Command::Paired {
+            timeout: Duration::from_secs(1),
+        },
+        &Source::Mock,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(failure.error.kind, ErrorKind::Unsupported);
+}
+
+#[test]
+fn paired_devices_render_as_text_and_json() {
+    use bluevia_core::classic::ClassicDevice;
+    let outcome = Outcome::Paired {
+        devices: vec![
+            ClassicDevice {
+                address: "00-11-22-33-44-55".into(),
+                name: Some("Headphones".into()),
+                connected: true,
+            },
+            ClassicDevice {
+                address: "66-77-88-99-aa-bb".into(),
+                name: None,
+                connected: false,
+            },
+        ],
+    };
+    let (mut out, mut status) = (Vec::new(), Vec::new());
+    render::outcome(&mut out, &mut status, Format::Text, "bluest", &outcome).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "ADDRESS            CONN  NAME\n\
+         00-11-22-33-44-55  yes   Headphones\n\
+         66-77-88-99-aa-bb  no    -\n"
+    );
+    assert_eq!(String::from_utf8(status).unwrap(), "2 paired devices\n");
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "bluest", &outcome).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["devices"][0]["connected"], true);
+    assert!(json["devices"][1]["name"].is_null());
+}
