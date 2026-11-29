@@ -7,6 +7,16 @@ pub enum Feature {
     Gestures,
 }
 
+impl Feature {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Battery => "battery",
+            Self::Noise => "noise",
+            Self::Gestures => "gestures",
+        }
+    }
+}
+
 /// Which protocol a result came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {
@@ -134,6 +144,15 @@ impl ReportedMode {
     pub fn describe(&self) -> String {
         self.description.clone()
     }
+}
+
+/// What a device can do, from its driver and, where the protocol says, from the device.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    pub features: Vec<Feature>,
+    /// The model name and firmware version, when the device reported them.
+    pub model: Option<String>,
+    pub firmware: Option<String>,
 }
 
 /// A change a device reported on its own, outside any request.

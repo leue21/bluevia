@@ -20,6 +20,7 @@ bluevia-sony = { path = "crates/bluevia-sony" }
 bluevia-device = { path = "crates/bluevia-device" }
 bluevia-iobluetooth = { path = "crates/bluevia-iobluetooth" }
 bluest = "=0.6.9"
+futures-channel = "0.3"
 futures-core = "0.3"
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

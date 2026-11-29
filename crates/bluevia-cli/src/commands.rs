@@ -99,7 +99,9 @@ pub fn is_classic_target(source: &Source, id: &DeviceId) -> bool {
 /// The backend `command` uses with `source`.
 pub fn backend_for(command: &Command, source: &Source) -> &'static str {
     match command {
-        Command::Battery { id, .. } | Command::Anc { id, .. } if is_classic_target(source, id) => {
+        Command::Battery { id, .. } | Command::Anc { id, .. } | Command::Monitor { id, .. }
+            if is_classic_target(source, id) =>
+        {
             "iobluetooth"
         }
         _ => backend_name(source),
@@ -299,8 +301,10 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
                 }),
             }
         }
-        Command::Watch { .. } | Command::Exchange { .. } => {
-            unreachable!("streaming commands run in crate::watch and crate::exchange")
+        Command::Watch { .. } | Command::Exchange { .. } | Command::Monitor { .. } => {
+            unreachable!(
+                "streaming commands run in crate::watch, crate::exchange and crate::monitor"
+            )
         }
     }
 }
@@ -317,6 +321,22 @@ impl Connected {
     pub async fn disconnect(&mut self, limit: Duration) -> Result<()> {
         bounded(limit, "disconnect", self.connection.disconnect()).await
     }
+
+    /// Hands out the connection; the guard keeps the device and adapter alive and must
+    /// outlive every use of the connection.
+    pub fn into_parts(self) -> (Box<dyn Connection>, Advertisement, KeepAlive) {
+        let keep = KeepAlive {
+            _device: self._device,
+            _adapter: self._adapter,
+        };
+        (self.connection, self.advertisement, keep)
+    }
+}
+
+/// Keeps a connection's device and adapter alive (see [`Connected::into_parts`]).
+pub struct KeepAlive {
+    _device: Box<dyn Device>,
+    _adapter: Box<dyn Adapter>,
 }
 
 /// Opens the adapter, waits for `id` to advertise, and connects.
@@ -514,6 +534,29 @@ pub async fn scan(
 }
 
 /// Scans until `id` advertises, then stops scanning by dropping the stream.
+/// The paired Classic device `id` names.
+#[cfg(all(feature = "native", target_os = "macos"))]
+pub async fn paired_device(
+    adapter: &dyn bluevia_core::classic::ClassicAdapter,
+    id: &DeviceId,
+    limit: Duration,
+) -> Result<bluevia_core::classic::ClassicDevice> {
+    let paired = bounded(limit, "list paired devices", adapter.paired()).await?;
+    let wanted = normalized_address(&id.0);
+    paired
+        .into_iter()
+        .find(|d| normalized_address(&d.address) == wanted)
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::NotFound,
+                format!(
+                    "{} is not a paired Classic device (see bluevia paired)",
+                    id.0
+                ),
+            )
+        })
+}
+
 // Without the native macOS backend no Classic command runs, so the variants go unread.
 #[cfg_attr(not(all(feature = "native", target_os = "macos")), allow(dead_code))]
 enum ClassicOp {
@@ -529,24 +572,9 @@ async fn classic(
 ) -> std::result::Result<Outcome, Failure> {
     #[cfg(all(feature = "native", target_os = "macos"))]
     {
-        use bluevia_core::classic::ClassicAdapter;
         use bluevia_device::{Context, classic::Finished};
         let adapter = bluevia_iobluetooth::IoBluetoothAdapter;
-        let paired = bounded(session.timeout, "list paired devices", adapter.paired()).await?;
-        let wanted = normalized_address(&id.0);
-        let Some(device) = paired
-            .into_iter()
-            .find(|d| normalized_address(&d.address) == wanted)
-        else {
-            return Err(Error::new(
-                ErrorKind::NotFound,
-                format!(
-                    "{} is not a paired Classic device (see bluevia paired)",
-                    id.0
-                ),
-            )
-            .into());
-        };
+        let device = paired_device(&adapter, id, session.timeout).await?;
         let timer = crate::timer::TokioTimer::new();
         let cx = Context {
             timer: &timer,

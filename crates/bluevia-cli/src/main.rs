@@ -4,6 +4,7 @@ mod battery;
 mod commands;
 mod exchange;
 mod gestures;
+mod monitor;
 mod render;
 mod replay;
 mod timer;
@@ -40,6 +41,7 @@ async fn main() -> ExitCode {
     match options.command {
         Command::Watch { .. } => run_watch(options).await,
         Command::Exchange { .. } => run_exchange(options).await,
+        Command::Monitor { .. } => run_monitor(options).await,
         _ => run(options).await,
     }
 }
@@ -124,6 +126,51 @@ async fn run_watch(options: Options) -> ExitCode {
 
 /// Resolves when Ctrl-C arrives. Without a handler Ctrl-C would kill the process before
 /// cleanup; if installing it fails, never resolve rather than treat that as an interrupt.
+async fn run_monitor(options: Options) -> ExitCode {
+    let Command::Monitor {
+        id,
+        session,
+        duration,
+    } = &options.command
+    else {
+        unreachable!("run_monitor is only called for monitor");
+    };
+    let backend = commands::backend_for(&options.command, &options.source);
+    let format = options.format;
+    let mut sink = |event: monitor::MonitorEvent<'_>| {
+        render::monitor_event(
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+            format,
+            backend,
+            &event,
+        )
+    };
+    let summary = monitor::monitor(
+        &options.source,
+        id,
+        *session,
+        *duration,
+        ctrl_c(),
+        &mut sink,
+    )
+    .await;
+    let _ = render::monitor_end(
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+        format,
+        backend,
+        &summary,
+    );
+    if !summary.succeeded() {
+        ExitCode::from(EXIT_FAILURE)
+    } else if summary.cleanup_error.is_some() {
+        ExitCode::from(EXIT_PARTIAL)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 async fn ctrl_c() {
     if tokio::signal::ctrl_c().await.is_err() {
         std::future::pending::<()>().await;

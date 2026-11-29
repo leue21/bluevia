@@ -253,10 +253,20 @@ Steps, each keeping the CLI and all tests working:
    Buds 4; other subtypes are ignored (`06` carries the phone's name). Sony:
    battery (`13`, `25`) and noise (`69`) notifications once the protocol reply
    said the table set; replies are not reports.
-2. `DeviceState`, `Capabilities` and `DeviceHandle` with its driver future; the
-   one-shot `battery`, `noise` and `gestures` become a handle opened for one
-   request. A CLI `monitor` command shows live state and doubles as the test
-   bed.
+2. Done: `DeviceState` (connection, driver, `Capabilities`, battery, noise and
+   gestures, each `Observed` with its origin and time), `Subscription` (always
+   the newest snapshot, `None` after the closed state) and `DeviceHandle` from
+   `open_gatt` or `open_classic` with its driver future. The runner's
+   `Machine` (one per protocol, brand-neutral `Query` and `Answer`) is driven
+   by `serve` for a handle, reading between requests so device messages are
+   acknowledged and reported at once, and by `run` for one query. Deviation
+   from the plan: the one-shot `battery`, `noise` and `gestures` call `run` on
+   the same machines instead of opening a handle, which avoids spawning a
+   driver future for one request. Sony's capabilities and model name come from
+   its support-function list; OPO's from the GATT services, since the meaning
+   of its capability bits is not known. `bluevia monitor` shows the live state
+   (text or NDJSON); verified with the mock, a scripted OPO connection and a
+   scripted Sony headphone, not yet on hardware.
 3. Discovery moves from the CLI into the library.
 4. `bluevia-ffi` with UniFFI bindings for Swift.
 5. The macOS menu-bar app.

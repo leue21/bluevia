@@ -2,14 +2,21 @@
 //!
 //! A [`Driver`] recognises a device from its GATT services and serves features (battery,
 //! noise control, gestures) through its protocol. The top-level functions pick the first
-//! registered driver offering a feature. Time comes from a caller-provided [`time::Timer`],
-//! so this crate does not depend on an async runtime.
+//! registered driver offering a feature, for one request each. A [`DeviceHandle`] keeps a
+//! device connected instead, runs requests in order and keeps a [`DeviceState`] that
+//! follows replies and the device's own reports (see [`handle`]). Time comes from a
+//! caller-provided [`time::Timer`], so this crate does not depend on an async runtime.
 
 pub mod classic;
 pub mod drivers;
 pub mod feature;
+pub mod handle;
 pub mod runner;
+pub mod state;
 pub mod time;
+
+pub use handle::{DeviceHandle, Driving, open_classic, open_gatt};
+pub use state::{DeviceState, Observed, Origin, Subscription};
 
 use bluevia_core::*;
 use feature::{BatteryStatus, Feature, GestureTable, NoiseMode, NoiseStatus};
@@ -168,12 +175,40 @@ fn select_characteristic<'s, 'c>(
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::time::Duration;
+
+    /// Polls `future` to completion on this thread, parking between wake-ups.
+    pub fn block_on<F: Future>(future: F) -> F::Output {
+        struct Unpark(std::thread::Thread);
+        impl Wake for Unpark {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        let mut future = std::pin::pin!(future);
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+                return output;
+            }
+            std::thread::park_timeout(Duration::from_secs(1));
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use bluevia_mock::{MockAdapter, MockCharacteristic, MockDevice, MockService};
     use futures_util::FutureExt;
     use std::future::Future;
     use std::pin::Pin;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// A timer whose sleeps complete at once and advance its clock to the wake-up time.
@@ -292,6 +327,35 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn a_gatt_handle_reads_the_battery_service_and_disconnects_on_close() {
+        use crate::state::{Connection, Origin};
+        let adapter = device(vec![service(uuid(0x180f), vec![battery_level(64)])]);
+        let connection = connect(&adapter);
+        let (handle, driving) = open_gatt(
+            connection,
+            Arc::new(InstantTimer::default()),
+            Duration::from_secs(10),
+        );
+        let script = async {
+            let status = handle.battery().await.unwrap();
+            assert_eq!(status.components[0].percent, 64);
+            let state = handle.state();
+            assert_eq!(state.connection, Connection::Open);
+            assert_eq!(state.driver, Some("battery_service"));
+            assert_eq!(state.capabilities.features, [Feature::Battery]);
+            assert_eq!(state.battery.unwrap().origin, Origin::Reply);
+            let error = handle.noise(None).await.unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Unsupported);
+            handle.close();
+        };
+        testing::block_on(futures_util::future::join(driving, script));
+        assert_eq!(
+            handle.state().connection,
+            Connection::Closed { reason: None }
+        );
     }
 
     #[test]

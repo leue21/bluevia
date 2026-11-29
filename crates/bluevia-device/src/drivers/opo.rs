@@ -4,10 +4,10 @@ use crate::feature::{
     BatteryComponent, BatteryStatus, Feature, GestureTable, NoiseMode, NoiseStatus, Protocol,
     Report, ReportedMode,
 };
-use crate::runner::{self, Exchange, Step};
-use crate::time::{Timer, bounded, format_duration};
+use crate::runner::{self, Answer, Machine, Query, Step};
+use crate::time::{bounded, format_duration};
 use crate::{Context, Driver};
-use bluevia_core::link::{ByteLink, GattLink};
+use bluevia_core::link::GattLink;
 use bluevia_core::*;
 use bluevia_opo as opo;
 use bluevia_opo::session::{Action, Report as OpoReport, Request, Response, Session, SessionError};
@@ -39,18 +39,10 @@ impl Driver for OpoDriver {
         cx: &'a Context<'a>,
     ) -> Operation<'a, BatteryStatus> {
         Box::pin(async move {
-            if !cx.allow_writes {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    "the OPO battery query sends commands, which a replayed recording cannot answer",
-                ));
+            match exchange(services, Query::Battery, cx).await? {
+                Answer::Battery(status) => Ok(status),
+                _ => Err(unexpected("battery")),
             }
-            let Response::Battery { levels, raw } =
-                exchange(services, Request::Battery, cx).await?
-            else {
-                return Err(unexpected("battery"));
-            };
-            Ok(battery_status(&levels, raw))
         })
     }
 
@@ -61,32 +53,8 @@ impl Driver for OpoDriver {
         cx: &'a Context<'a>,
     ) -> Operation<'a, NoiseStatus> {
         Box::pin(async move {
-            if !cx.allow_writes {
-                return Err(Error::new(ErrorKind::Unsupported, REPLAY_REFUSAL));
-            }
-            let request = match requested {
-                Some(mode) => Request::SetNoise(mode.to_opo()),
-                None => Request::ReadNoise,
-            };
-            match exchange(services, request, cx).await? {
-                Response::Noise { reported } => Ok(NoiseStatus {
-                    protocol: Protocol::Opo,
-                    requested: None,
-                    previous: None,
-                    mode: ReportedMode::from_opo(reported),
-                    changed: false,
-                }),
-                Response::NoiseSet {
-                    previous,
-                    current,
-                    changed,
-                } => Ok(NoiseStatus {
-                    protocol: Protocol::Opo,
-                    requested,
-                    previous: Some(ReportedMode::from_opo(previous)),
-                    mode: ReportedMode::from_opo(current),
-                    changed,
-                }),
+            match exchange(services, Query::Noise(requested), cx).await? {
+                Answer::Noise(status) => Ok(status),
                 _ => Err(unexpected("noise")),
             }
         })
@@ -98,14 +66,8 @@ impl Driver for OpoDriver {
         cx: &'a Context<'a>,
     ) -> Operation<'a, GestureTable> {
         Box::pin(async move {
-            if !cx.allow_writes {
-                return Err(Error::new(ErrorKind::Unsupported, REPLAY_REFUSAL));
-            }
-            match exchange(services, Request::Gestures, cx).await? {
-                Response::Gestures { bindings, raw } => Ok(GestureTable {
-                    bindings: bindings.into_iter().map(Into::into).collect(),
-                    raw,
-                }),
+            match exchange(services, Query::Gestures, cx).await? {
+                Answer::Gestures(table) => Ok(table),
                 _ => Err(unexpected("gestures")),
             }
         })
@@ -119,19 +81,24 @@ fn unexpected(what: &str) -> Error {
     )
 }
 
-/// Opens a link over the OPO characteristics and runs one request on a fresh session.
-async fn exchange(
-    services: &[Service<'_>],
-    request: Request,
-    cx: &Context<'_>,
-) -> Result<Response> {
+/// Opens a link over the OPO characteristics and runs one query on a fresh session.
+async fn exchange(services: &[Service<'_>], query: Query, cx: &Context<'_>) -> Result<Answer> {
+    if !cx.allow_writes {
+        let refusal = match query {
+            Query::Battery => {
+                "the OPO battery query sends commands, which a replayed recording cannot answer"
+            }
+            _ => REPLAY_REFUSAL,
+        };
+        return Err(Error::new(ErrorKind::Unsupported, refusal));
+    }
     let mut link = open_link(services, cx).await?;
-    let mut session = Session::new(cx.limit);
+    let mut machine = OpoMachine::new(cx.limit);
     // One-shot calls have no state to update, so reports are dropped.
-    run(
+    runner::run(
         &mut link,
-        &mut session,
-        request,
+        &mut machine,
+        query,
         cx.timer,
         cx.limit,
         &mut |_| {},
@@ -139,7 +106,11 @@ async fn exchange(
     .await
 }
 
-async fn open_link<'a>(services: &'a [Service<'a>], cx: &Context<'_>) -> Result<GattLink<'a>> {
+/// Subscribes to the OPO response characteristic and returns a link over the pair.
+pub(crate) async fn open_link<'a>(
+    services: &'a [Service<'a>],
+    cx: &Context<'_>,
+) -> Result<GattLink<'a>> {
     let service = Uuid::from_u128(opo::SERVICE);
     let command = crate::select_characteristic(services, service, Uuid::from_u128(opo::COMMAND))?;
     if !command.properties().write_without_response {
@@ -158,10 +129,102 @@ async fn open_link<'a>(services: &'a [Service<'a>], cx: &Context<'_>) -> Result<
     .await
 }
 
-/// One OPO request on a session, for the shared runner.
-pub struct OpoExchange<'s> {
-    pub session: &'s mut Session,
-    pub request: Request,
+/// An OPO session seen through brand-neutral queries.
+pub struct OpoMachine {
+    session: Session,
+    limit: Duration,
+    /// The running query, to build its answer.
+    query: Option<Query>,
+}
+
+impl OpoMachine {
+    /// `limit` bounds each reply wait.
+    pub fn new(limit: Duration) -> Self {
+        Self {
+            session: Session::new(limit),
+            limit,
+            query: None,
+        }
+    }
+
+    fn steps(&mut self, actions: Vec<Action>) -> Vec<Step> {
+        actions
+            .into_iter()
+            .map(|action| match action {
+                Action::Send(bytes) => Step::Send(bytes),
+                Action::WakeAt(at) => Step::WakeAt(at),
+                Action::Report(OpoReport::Battery { levels, raw }) => {
+                    Step::Report(Report::Battery(battery_status(&levels, raw)))
+                }
+                Action::Report(OpoReport::Noise { reported }) => {
+                    Step::Report(Report::Noise(ReportedMode::from_opo(reported)))
+                }
+                Action::Done(result) => {
+                    let query = self.query.take();
+                    Step::Done(
+                        result
+                            .map_err(|error| to_error(error, self.limit))
+                            .and_then(|response| answer(query, response)),
+                    )
+                }
+            })
+            .collect()
+    }
+}
+
+impl Machine for OpoMachine {
+    fn request(&mut self, query: Query, now: Duration) -> Vec<Step> {
+        let request = match query {
+            Query::Battery => Request::Battery,
+            Query::Noise(None) => Request::ReadNoise,
+            Query::Noise(Some(mode)) => Request::SetNoise(mode.to_opo()),
+            Query::Gestures => Request::Gestures,
+        };
+        self.query = Some(query);
+        let actions = self.session.request(request, now);
+        self.steps(actions)
+    }
+
+    fn on_bytes(&mut self, bytes: &[u8], now: Duration) -> Vec<Step> {
+        let actions = self.session.on_bytes(bytes, now);
+        self.steps(actions)
+    }
+
+    fn on_time(&mut self, now: Duration) -> Vec<Step> {
+        let actions = self.session.on_time(now);
+        self.steps(actions)
+    }
+}
+
+fn answer(query: Option<Query>, response: Response) -> Result<Answer> {
+    Ok(match response {
+        Response::Battery { levels, raw } => Answer::Battery(battery_status(&levels, raw)),
+        Response::Noise { reported } => Answer::Noise(NoiseStatus {
+            protocol: Protocol::Opo,
+            requested: None,
+            previous: None,
+            mode: ReportedMode::from_opo(reported),
+            changed: false,
+        }),
+        Response::NoiseSet {
+            previous,
+            current,
+            changed,
+        } => Answer::Noise(NoiseStatus {
+            protocol: Protocol::Opo,
+            requested: match query {
+                Some(Query::Noise(requested)) => requested,
+                _ => return Err(unexpected("the requested noise mode")),
+            },
+            previous: Some(ReportedMode::from_opo(previous)),
+            mode: ReportedMode::from_opo(current),
+            changed,
+        }),
+        Response::Gestures { bindings, raw } => Answer::Gestures(GestureTable {
+            bindings: bindings.into_iter().map(Into::into).collect(),
+            raw,
+        }),
+    })
 }
 
 fn battery_status(levels: &[opo::BatteryLevel], raw: Vec<u8>) -> BatteryStatus {
@@ -180,54 +243,6 @@ fn battery_status(levels: &[opo::BatteryLevel], raw: Vec<u8>) -> BatteryStatus {
     }
 }
 
-fn steps(actions: Vec<Action>) -> Vec<Step<std::result::Result<Response, SessionError>>> {
-    actions
-        .into_iter()
-        .map(|action| match action {
-            Action::Send(bytes) => Step::Send(bytes),
-            Action::WakeAt(at) => Step::WakeAt(at),
-            Action::Report(OpoReport::Battery { levels, raw }) => {
-                Step::Report(Report::Battery(battery_status(&levels, raw)))
-            }
-            Action::Report(OpoReport::Noise { reported }) => {
-                Step::Report(Report::Noise(ReportedMode::from_opo(reported)))
-            }
-            Action::Done(result) => Step::Done(result),
-        })
-        .collect()
-}
-
-impl Exchange for OpoExchange<'_> {
-    type Output = std::result::Result<Response, SessionError>;
-
-    fn start(&mut self, now: Duration) -> Vec<Step<Self::Output>> {
-        steps(self.session.request(self.request, now))
-    }
-
-    fn on_bytes(&mut self, bytes: &[u8], now: Duration) -> Vec<Step<Self::Output>> {
-        steps(self.session.on_bytes(bytes, now))
-    }
-
-    fn on_time(&mut self, now: Duration) -> Vec<Step<Self::Output>> {
-        steps(self.session.on_time(now))
-    }
-}
-
-/// Drives `session` over `link` for one request; reports go to `reports`.
-pub async fn run(
-    link: &mut dyn ByteLink,
-    session: &mut Session,
-    request: Request,
-    timer: &dyn Timer,
-    limit: Duration,
-    reports: &mut (dyn FnMut(Report) + Send),
-) -> Result<Response> {
-    let mut exchange = OpoExchange { session, request };
-    runner::run(link, &mut exchange, timer, limit, reports)
-        .await?
-        .map_err(|error| to_error(error, limit))
-}
-
 fn to_error(error: SessionError, limit: Duration) -> Error {
     match error {
         SessionError::Timeout { what } => Error::new(
@@ -242,6 +257,8 @@ fn to_error(error: SessionError, limit: Duration) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::Timer;
+    use bluevia_core::link::ByteLink;
     use futures_util::FutureExt;
     use std::collections::VecDeque;
     use std::future::Future;
@@ -275,12 +292,15 @@ mod tests {
         fn send<'a>(&'a self, _: &'a [u8]) -> Operation<'a, ()> {
             Box::pin(async { Ok(()) })
         }
+        // Takes data only when polled, as the ByteLink contract requires: a dropped
+        // receive future loses nothing.
         fn receive(&mut self) -> Operation<'_, Option<Vec<u8>>> {
-            if let Some(next) = self.answers.get_mut().unwrap().pop_front() {
-                self.pending.push_back(next);
-            }
-            let next = self.pending.pop_front();
-            Box::pin(async move { Ok(next) })
+            Box::pin(async move {
+                if let Some(next) = self.answers.get_mut().unwrap().pop_front() {
+                    self.pending.push_back(next);
+                }
+                Ok(self.pending.pop_front())
+            })
         }
     }
 
@@ -294,12 +314,12 @@ mod tests {
             answers: Mutex::new(VecDeque::from([capabilities, [push, reply].concat()])),
             pending: VecDeque::new(),
         };
-        let mut session = Session::new(Duration::from_secs(5));
+        let mut machine = OpoMachine::new(Duration::from_secs(5));
         let mut reports = Vec::new();
-        let response = run(
+        let answer = runner::run(
             &mut link,
-            &mut session,
-            Request::Battery,
+            &mut machine,
+            Query::Battery,
             &Clock,
             Duration::from_secs(5),
             &mut |report| reports.push(report),
@@ -307,8 +327,8 @@ mod tests {
         .now_or_never()
         .unwrap()
         .unwrap();
-        assert!(matches!(response, Response::Battery { .. }));
-        let [Report::Battery(status)] = reports.as_slice() else {
+        assert!(matches!(answer, Answer::Battery(_)));
+        let [runner::Notice::Report(Report::Battery(status))] = reports.as_slice() else {
             panic!("expected one battery report, got {reports:?}");
         };
         assert_eq!(status.protocol, Protocol::Opo);

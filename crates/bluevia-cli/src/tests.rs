@@ -2652,3 +2652,167 @@ fn sony_noise_renders_text_and_json() {
     assert_eq!(unknown.mode, None);
     assert_eq!(unknown.describe(), "unknown (01 01 02 00 00)");
 }
+
+#[test]
+fn parses_monitor_options() {
+    let options = run_options(&["monitor", "dev", "--duration", "5m", "--timeout", "3s"]);
+    assert!(matches!(
+        options.command,
+        Command::Monitor { id, duration: Some(d), session, .. }
+            if id.0 == "dev" && d == Duration::from_secs(300) && session.timeout == Duration::from_secs(3)
+    ));
+    assert!(matches!(
+        run_options(&["--format", "ndjson", "monitor", "dev"]).command,
+        Command::Monitor { duration: None, .. }
+    ));
+    for args in [
+        vec!["monitor"],
+        vec!["monitor", "dev", "extra"],
+        vec!["--format", "json", "monitor", "dev"],
+        vec!["--replay", "x.json", "monitor", "dev"],
+        vec!["monitor", "dev", "--read-all"],
+    ] {
+        assert!(parse_args(&args).is_err(), "accepted {args:?}");
+    }
+    assert!(matches!(
+        parse_args(&["help", "monitor"]),
+        Ok(Parsed::Help(t)) if t.help().contains("read-only queries")
+    ));
+}
+
+async fn monitor_mock(format: Format) -> (crate::monitor::MonitorSummary, Recorded) {
+    let mut recorded = Recorded::default();
+    let summary = {
+        let mut sink = |event: crate::monitor::MonitorEvent<'_>| {
+            render::monitor_event(
+                &mut recorded.out,
+                &mut recorded.status,
+                format,
+                "mock",
+                &event,
+            )
+        };
+        crate::monitor::monitor(
+            &Source::Mock,
+            &DeviceId("mock:battery".into()),
+            SESSION,
+            Some(Duration::from_secs(2)),
+            std::future::pending(),
+            &mut sink,
+        )
+        .await
+    };
+    render::monitor_end(
+        &mut recorded.out,
+        &mut recorded.status,
+        format,
+        "mock",
+        &summary,
+    )
+    .unwrap();
+    (summary, recorded)
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitor_shows_state_changes_until_the_duration_ends() {
+    let (summary, recorded) = monitor_mock(Format::Text).await;
+    assert!(summary.succeeded(), "{summary:?}");
+    assert_eq!(summary.reason, crate::watch::EndReason::Duration);
+    let out = String::from_utf8(recorded.out).unwrap();
+    let lines: Vec<&str> = out.lines().map(|l| l.split_once("  ").unwrap().1).collect();
+    assert!(
+        lines.contains(&"open  battery_service  battery 85% [reply]"),
+        "{out}"
+    );
+    assert_eq!(
+        *lines.last().unwrap(),
+        "closed  battery_service  battery 85% [reply]"
+    );
+    // Each state is shown once.
+    let mut unique = lines.clone();
+    unique.dedup();
+    assert_eq!(unique, lines);
+    let status = String::from_utf8(recorded.status).unwrap();
+    assert!(status.starts_with("Monitoring mock:battery"));
+    assert!(status.contains("note: noise: not offered"));
+    assert!(status.ends_with("Stopped (duration)\n"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn monitor_emits_ndjson_events() {
+    let (_, recorded) = monitor_mock(Format::Ndjson).await;
+    let events: Vec<serde_json::Value> = String::from_utf8(recorded.out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let types: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    assert_eq!(types.first(), Some(&"start"));
+    assert_eq!(types.last(), Some(&"end"));
+    assert!(types.contains(&"note"));
+    let battery = events
+        .iter()
+        .find(|e| e["type"] == "state" && !e["battery"].is_null())
+        .unwrap();
+    assert_eq!(battery["battery"]["components"][0]["percent"], 85);
+    assert_eq!(battery["battery"]["origin"], "reply");
+    assert_eq!(
+        battery["capabilities"]["features"],
+        serde_json::json!(["battery"])
+    );
+    let end = events.last().unwrap();
+    assert_eq!(end["reason"], "duration");
+    assert_eq!(end["error"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn an_opo_handle_keeps_one_session_and_records_pushes() {
+    use bluevia_device::Origin;
+    use bluevia_device::state::Connection as Link;
+    let battery_push = h("aa 0f 00 00 04 02 00 08 00 01 03 01 64 02 e4 03 00");
+    let fake = anc_fake(vec![
+        (
+            "aa 07 00 00 06 01 25 00 00",
+            vec![NORD_BATTERY_REPLY.to_vec(), battery_push],
+        ),
+        (Q40, vec![mode_reply(0x40, 0x10)]),
+    ]);
+    let (handle, driving) = bluevia_device::open_gatt(
+        Box::new(OpoConnection(fake.clone())),
+        Arc::new(crate::timer::TokioTimer::new()),
+        LIMIT,
+    );
+    let mut changes = handle.subscribe();
+    let driver = tokio::spawn(driving);
+
+    let status = handle.battery().await.unwrap();
+    assert_eq!(status.components[1].charging, Some(false));
+    // The push right after the reply wins: the right bud now charges.
+    let pushed = loop {
+        let state = changes.changed().await.unwrap();
+        if state.battery.as_ref().map(|b| b.origin) == Some(Origin::Report) {
+            break state;
+        }
+    };
+    let battery = pushed.battery.unwrap();
+    assert_eq!(battery.value.components[1].charging, Some(true));
+    assert_eq!(pushed.driver, Some("opo"));
+
+    let noise = handle.noise(None).await.unwrap();
+    assert_eq!(
+        noise.mode.mode,
+        Some(bluevia_device::feature::NoiseMode::Transparency)
+    );
+    handle.close();
+    driver.await.unwrap();
+    assert_eq!(handle.state().connection, Link::Closed { reason: None });
+    // One session: the capability query went out once.
+    assert_eq!(
+        written(&fake),
+        [
+            bluevia_opo::CAPABILITIES_QUERY.to_vec(),
+            h("aa 07 00 00 06 01 25 00 00"),
+            h(Q40)
+        ]
+    );
+}

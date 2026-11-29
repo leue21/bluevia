@@ -10,6 +10,7 @@ license.workspace = true
 bluevia-core.workspace = true
 bluevia-opo.workspace = true
 bluevia-sony.workspace = true
+futures-channel.workspace = true
 futures-util.workspace = true
 
 [dev-dependencies]

@@ -33,6 +33,7 @@ pub enum Topic {
     Anc,
     Gestures,
     Paired,
+    Monitor,
 }
 
 /// A characteristic addressed by type. Matches must be unique on the device.
@@ -102,6 +103,11 @@ pub enum Command {
     Paired {
         timeout: Duration,
     },
+    Monitor {
+        id: DeviceId,
+        session: Session,
+        duration: Option<Duration>,
+    },
 }
 
 /// Where devices come from.
@@ -146,6 +152,7 @@ impl Topic {
             Self::Anc => "bluevia help anc",
             Self::Gestures => "bluevia help gestures",
             Self::Paired => "bluevia help paired",
+            Self::Monitor => "bluevia help monitor",
         }
     }
 
@@ -162,6 +169,7 @@ impl Topic {
             Self::Anc => ANC_HELP,
             Self::Gestures => GESTURES_HELP,
             Self::Paired => PAIRED_HELP,
+            Self::Monitor => MONITOR_HELP,
         }
     }
 
@@ -178,6 +186,7 @@ impl Topic {
             Self::Anc => "anc",
             Self::Gestures => "gestures",
             Self::Paired => "paired",
+            Self::Monitor => "monitor",
         }
     }
 
@@ -193,6 +202,7 @@ impl Topic {
             "anc" => Some(Self::Anc),
             "gestures" => Some(Self::Gestures),
             "paired" => Some(Self::Paired),
+            "monitor" => Some(Self::Monitor),
             _ => None,
         }
     }
@@ -217,13 +227,14 @@ impl Topic {
             Self::Exchange => SESSION.contains(&flag) || matches!(flag, "--script" | "--dry-run"),
             Self::Battery | Self::Anc | Self::Gestures => SESSION.contains(&flag),
             Self::Paired => flag == "--timeout",
+            Self::Monitor => SESSION.contains(&flag) || flag == "--duration",
             Self::General => false,
         }
     }
 
     fn accepts_format(self, format: Format) -> bool {
         match self {
-            Self::Watch | Self::Exchange => format != Format::Json,
+            Self::Watch | Self::Exchange | Self::Monitor => format != Format::Json,
             _ => format != Format::Ndjson,
         }
     }
@@ -245,6 +256,7 @@ Commands:
   anc        Show or set noise control (OPO or Sony)
   gestures   Show tap-gesture assignments (OPO protocol)
   paired     List Classic Bluetooth devices paired with this computer (macOS)
+  monitor    Keep a device connected and show its state as it changes
   help       Show help for a command
 
 Global options:
@@ -421,6 +433,27 @@ with --mock and --replay.
 Examples:
   bluevia paired
   bluevia --format json paired
+";
+
+const MONITOR_HELP: &str = "\
+Usage: bluevia monitor DEVICE_ID [--duration D] [--discovery-timeout D] [--timeout D]
+
+Keep one connection open and show the device's state as it changes: the
+connection, the driver and what the device can do, the battery levels and the
+noise-control mode, each marked with whether it came from a reply or from a
+report the device sent on its own (an NC button press, a battery update).
+
+At the start it sends the same read-only queries as `battery` and `anc` without
+a mode, once; it changes no settings. Features the device does not offer are
+shown as notes. Ends on Ctrl-C, after --duration (up to 24h) or when the link
+closes, and closes what it opened. With a paired device's Bluetooth address as
+DEVICE_ID (macOS), it uses the Classic path (Sony over RFCOMM). Unavailable with
+--replay. --format text or ndjson; ndjson emits start, state, note and end
+events.
+
+Examples:
+  bluevia monitor '<device-id>'
+  bluevia --format ndjson monitor '<device-id>' --duration 10m
 ";
 
 const GESTURES_HELP: &str = "\
@@ -721,7 +754,12 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
     };
     if matches!(
         topic,
-        Topic::Write | Topic::Exchange | Topic::Anc | Topic::Gestures | Topic::Paired
+        Topic::Write
+            | Topic::Exchange
+            | Topic::Anc
+            | Topic::Gestures
+            | Topic::Paired
+            | Topic::Monitor
     ) && matches!(source, Source::Replay(_))
     {
         return Err(usage(format!(
@@ -731,7 +769,7 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
     }
     let format = raw.format.unwrap_or(Format::Text);
     if !topic.accepts_format(format) {
-        let supported = if matches!(topic, Topic::Watch | Topic::Exchange) {
+        let supported = if matches!(topic, Topic::Watch | Topic::Exchange | Topic::Monitor) {
             "text or ndjson"
         } else {
             "text or json"
@@ -830,6 +868,11 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
             })?,
         },
         (Topic::Paired, _) => Command::Paired { timeout },
+        (Topic::Monitor, Some(id)) => Command::Monitor {
+            id,
+            session,
+            duration: within(&usage, "--duration", raw.duration, MAX_WATCH)?,
+        },
         (Topic::Battery, Some(id)) => Command::Battery { id, session },
         (Topic::Gestures, Some(id)) => Command::Gestures { id, session },
         (Topic::Anc, Some(id)) => Command::Anc {

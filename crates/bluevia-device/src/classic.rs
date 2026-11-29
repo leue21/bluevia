@@ -19,6 +19,9 @@ pub trait ClassicDriver: Sync {
 
     fn offers(&self, feature: Feature) -> bool;
 
+    /// A fresh session for a long-lived link (see [`crate::handle`]).
+    fn machine(&self, limit: std::time::Duration) -> Box<dyn crate::runner::Machine>;
+
     fn battery<'a>(
         &'a self,
         link: &'a mut dyn ByteLink,
@@ -85,15 +88,20 @@ fn failed<T>(error: Error) -> Finished<T> {
     }
 }
 
-/// Opens the first service of the first driver offering `feature` that the device lists.
-async fn open(
+/// Opens the first service of the first driver offering `feature` (any driver when `None`)
+/// that the device lists.
+pub(crate) async fn open(
     adapter: &dyn ClassicAdapter,
     address: &str,
-    feature: Feature,
+    feature: impl Into<Option<Feature>>,
     cx: &Context<'_>,
 ) -> Result<(&'static dyn ClassicDriver, Box<dyn ByteLink>)> {
+    let feature = feature.into();
     let mut looked_for = Vec::new();
-    for driver in drivers().into_iter().filter(|d| d.offers(feature)) {
+    for driver in drivers()
+        .into_iter()
+        .filter(|d| feature.is_none_or(|f| d.offers(f)))
+    {
         for service in driver.services() {
             let channel = bounded(
                 cx.timer,
@@ -171,6 +179,8 @@ mod tests {
         outbox: VecDeque<Vec<u8>>,
         received: Vec<Vec<u8>>,
         closed: bool,
+        /// Woken when the headphone sends something on its own.
+        reader: Option<std::task::Waker>,
     }
 
     impl Headphone {
@@ -178,6 +188,14 @@ mod tests {
             let frame = Frame::new(DataType::Table1, self.sequence, payload);
             self.sequence ^= 1;
             self.outbox.push_back(frame.encode());
+        }
+
+        /// A message the headphone sends on its own.
+        fn notify(&mut self, payload: Vec<u8>) {
+            self.reply(payload);
+            if let Some(reader) = self.reader.take() {
+                reader.wake();
+            }
         }
 
         fn take(&mut self, bytes: &[u8]) {
@@ -215,14 +233,19 @@ mod tests {
             self.0.lock().unwrap().take(bytes);
             Box::pin(async { Ok(()) })
         }
+        // Takes data only when polled (ByteLink contract); waits for the headphone when
+        // idle.
         fn receive(&mut self) -> Operation<'_, Option<Vec<u8>>> {
-            let next = self.0.lock().unwrap().outbox.pop_front();
-            Box::pin(async move {
-                match next {
-                    Some(bytes) => Ok(Some(bytes)),
-                    None => std::future::pending().await,
+            Box::pin(std::future::poll_fn(|cx| {
+                let mut headphone = self.0.lock().unwrap();
+                match headphone.outbox.pop_front() {
+                    Some(bytes) => std::task::Poll::Ready(Ok(Some(bytes))),
+                    None => {
+                        headphone.reader = Some(cx.waker().clone());
+                        std::task::Poll::Pending
+                    }
                 }
-            })
+            }))
         }
         fn close(&mut self) -> Operation<'_, ()> {
             self.0.lock().unwrap().closed = true;
@@ -343,5 +366,70 @@ mod tests {
                 .contains("sony 956c7b26-d49a-4ba8-b03f-b17d393cb6e2")
         );
         assert!(adapter.headphone.lock().unwrap().received.is_empty());
+    }
+
+    #[test]
+    fn a_classic_handle_keeps_one_session_and_follows_notifications() {
+        use crate::state::{Connection, Origin};
+        let adapter = Arc::new(adapter(&[bluevia_sony::SERVICE_SET_2], "01 01 00 02 00 14"));
+        let headphone = adapter.headphone.clone();
+        let timer = Arc::new(InstantTimer::default());
+        let (handle, driving) = crate::open_classic(
+            adapter.clone(),
+            ADDRESS.to_owned(),
+            timer,
+            Duration::from_secs(5),
+        );
+        assert_eq!(handle.state().connection, Connection::Opening);
+        let script = async {
+            let status = handle.battery().await.unwrap();
+            assert_eq!(status.components.len(), 3);
+            let state = handle.state();
+            assert_eq!(state.connection, Connection::Open);
+            assert_eq!(state.driver, Some("sony"));
+            assert_eq!(state.capabilities.model.as_deref(), Some("WH-1000XM5"));
+            assert_eq!(
+                state.capabilities.features,
+                [Feature::Battery, Feature::Noise]
+            );
+            assert_eq!(state.battery.unwrap().origin, Origin::Reply);
+
+            // The headphones switch to ambient sound on their own (NC/AMB button).
+            let mut changes = handle.subscribe();
+            {
+                let mut headphone = headphone.lock().unwrap();
+                headphone.noise = h("01 01 01 02 00 14");
+                headphone.notify(h("69 15 01 01 01 02 00 14"));
+            }
+            let state = changes.changed().await.unwrap();
+            let noise = state.noise.unwrap();
+            assert_eq!(noise.origin, Origin::Report);
+            assert_eq!(noise.value.mode, Some(NoiseMode::Transparency));
+
+            let set = handle.noise(Some(NoiseMode::On)).await.unwrap();
+            assert!(set.changed);
+            assert_eq!(
+                handle.state().noise.unwrap().value.mode,
+                Some(NoiseMode::On)
+            );
+            assert_eq!(
+                handle.gestures().await.unwrap_err().kind,
+                ErrorKind::Unsupported
+            );
+            handle.close();
+        };
+        crate::testing::block_on(futures_util::future::join(driving, script));
+
+        let state = handle.state();
+        assert_eq!(state.connection, Connection::Closed { reason: None });
+        let headphone = headphone.lock().unwrap();
+        assert!(headphone.closed);
+        // One connect sequence for all requests: protocol, model, firmware, functions,
+        // two battery queries, the noise read before the change and the change.
+        let sent: Vec<_> = headphone.received.iter().map(|p| p[0]).collect();
+        assert_eq!(sent, [0x00, 0x04, 0x04, 0x06, 0x22, 0x22, 0x66, 0x68]);
+        drop(headphone);
+        let after = crate::testing::block_on(handle.battery());
+        assert_eq!(after.unwrap_err().kind, ErrorKind::Disconnected);
     }
 }

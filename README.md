@@ -39,6 +39,10 @@ cargo run -p bluevia-cli -- battery '<device-id>'
 cargo run -p bluevia-cli -- anc '<device-id>'
 cargo run -p bluevia-cli -- anc '<device-id>' transparency
 
+# Keep a device connected and show battery and noise mode as they change,
+# including changes the device reports on its own (Ctrl-C to stop).
+cargo run -p bluevia-cli -- monitor '<device-id>'
+
 # Classic Bluetooth devices paired with this Mac (asks the OS only).
 cargo run -p bluevia-cli -- paired
 
@@ -196,7 +200,7 @@ cargo run -p bluevia-cli -- --replay captures/device.json \
 | `bluevia-core` | Runtime-independent traits, advertisements, identities, GATT handles, errors |
 | `bluevia-bluest` | Native BLE adapter using published Bluest 0.6.9 |
 | `bluevia-mock` | Configurable in-memory devices, values and scripted notification streams |
-| `bluevia-device` | Brand-neutral feature model (battery, noise, gestures), GATT drivers (OPO, Battery Service) and Classic drivers (Sony) with SDP service selection, one session runner for all protocols; runtime-independent |
+| `bluevia-device` | Brand-neutral feature model (battery, noise, gestures), GATT drivers (OPO, Battery Service) and Classic drivers (Sony) with SDP service selection, one session runner for all protocols, live device handles with state and change subscriptions; runtime-independent |
 | `bluevia-iobluetooth` | Classic Bluetooth on macOS through IOBluetooth: paired devices, SDP lookup, RFCOMM channels as byte links; the only crate allowed `unsafe` |
 | `bluevia-opo` | OPO frame encoding/decoding and battery parsing for some OnePlus/OPPO earbuds; no I/O |
 | `bluevia-sony` | Sony headphone protocol over RFCOMM: frames, acknowledgements and resends, connect sequence, battery and noise control as a sans-IO session; not yet tried on hardware |

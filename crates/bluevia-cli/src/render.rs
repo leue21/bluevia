@@ -5,6 +5,7 @@ use crate::commands::{
     CharacteristicReport, ErrorReport, Failure, InspectionReport, Outcome, ReadStatus, mode_name,
 };
 use crate::exchange::{ExchangeEvent, ExchangeSummary};
+use crate::monitor::{MonitorEvent, MonitorSummary};
 use crate::watch::{WatchEvent, WatchSummary};
 use bluevia_core::{Advertisement, Properties, Uuid, WriteMode};
 use serde_json::json;
@@ -446,6 +447,183 @@ pub fn watch_end(
             "notifications": summary.notifications,
             "error": summary.error.as_ref().map(ErrorReport::from),
             "cleanup_error": summary.cleanup_error.as_ref().map(ErrorReport::from),
+        }),
+    )
+}
+
+fn connection_code(connection: &bluevia_device::state::Connection) -> &'static str {
+    use bluevia_device::state::Connection;
+    match connection {
+        Connection::Opening => "opening",
+        Connection::Open => "open",
+        Connection::Closed { .. } => "closed",
+    }
+}
+
+fn origin_code(origin: bluevia_device::Origin) -> &'static str {
+    match origin {
+        bluevia_device::Origin::Reply => "reply",
+        bluevia_device::Origin::Report => "report",
+    }
+}
+
+/// One line per state: connection, driver, battery parts and noise mode, each value with
+/// its origin.
+fn state_text(state: &bluevia_device::DeviceState) -> String {
+    use bluevia_device::state::Connection;
+    let mut parts = vec![connection_code(&state.connection).to_owned()];
+    if let Connection::Closed {
+        reason: Some(reason),
+    } = &state.connection
+    {
+        parts[0] = format!("closed ({reason})");
+    }
+    if let Some(driver) = state.driver {
+        let mut driver = driver.to_owned();
+        if let Some(model) = &state.capabilities.model {
+            driver.push_str(&format!(" {model}"));
+        }
+        parts.push(driver);
+    }
+    if let Some(battery) = &state.battery {
+        let levels: Vec<String> = battery
+            .value
+            .components
+            .iter()
+            .map(|c| {
+                let charging = if c.charging == Some(true) { "+" } else { "" };
+                match (c.name, c.id) {
+                    (Some(name), _) => format!("{name} {}%{charging}", c.percent),
+                    (None, Some(id)) => format!("part {id} {}%{charging}", c.percent),
+                    (None, None) => format!("{}%{charging}", c.percent),
+                }
+            })
+            .collect();
+        parts.push(format!(
+            "battery {} [{}]",
+            levels.join(" "),
+            origin_code(battery.origin)
+        ));
+    }
+    if let Some(noise) = &state.noise {
+        parts.push(format!(
+            "noise {} [{}]",
+            noise.value.describe(),
+            origin_code(noise.origin)
+        ));
+    }
+    parts.join("  ")
+}
+
+fn state_json(state: &bluevia_device::DeviceState) -> serde_json::Value {
+    use bluevia_device::state::Connection;
+    let reason = match &state.connection {
+        Connection::Closed { reason } => reason.clone(),
+        _ => None,
+    };
+    json!({
+        "connection": connection_code(&state.connection),
+        "reason": reason,
+        "driver": state.driver,
+        "capabilities": {
+            "features": state.capabilities.features.iter().map(|f| f.code()).collect::<Vec<_>>(),
+            "model": state.capabilities.model,
+            "firmware": state.capabilities.firmware,
+        },
+        "battery": state.battery.as_ref().map(|b| json!({
+            "protocol": b.value.protocol.code(),
+            "components": b.value.components.iter().map(|c| json!({
+                "id": c.id,
+                "name": c.name,
+                "percent": c.percent,
+                "charging": c.charging,
+            })).collect::<Vec<_>>(),
+            "origin": origin_code(b.origin),
+            "at_ms": b.at.as_millis() as u64,
+        })),
+        "noise": state.noise.as_ref().map(|n| json!({
+            "mode": n.value.mode.map(|m| m.name()),
+            "description": n.value.describe(),
+            "raw": n.value.raw,
+            "origin": origin_code(n.origin),
+            "at_ms": n.at.as_millis() as u64,
+        })),
+    })
+}
+
+pub fn monitor_event(
+    out: &mut impl Write,
+    status: &mut impl Write,
+    format: Format,
+    backend: &str,
+    event: &MonitorEvent<'_>,
+) -> io::Result<()> {
+    match (format, event) {
+        (Format::Ndjson, MonitorEvent::Start { device }) => write_line(
+            out,
+            &json!({
+                "type": "start",
+                "schema_version": SCHEMA_VERSION,
+                "backend": backend,
+                "device": device,
+            }),
+        ),
+        (Format::Ndjson, MonitorEvent::State { elapsed, state }) => {
+            let mut value = state_json(state);
+            value["type"] = json!("state");
+            value["elapsed_ms"] = json!(elapsed.as_millis() as u64);
+            write_line(out, &value)
+        }
+        (Format::Ndjson, MonitorEvent::Note { elapsed, message }) => write_line(
+            out,
+            &json!({
+                "type": "note",
+                "elapsed_ms": elapsed.as_millis() as u64,
+                "message": message,
+            }),
+        ),
+        (_, MonitorEvent::Start { device }) => {
+            writeln!(status, "Monitoring {device}; press Ctrl-C to stop")
+        }
+        (_, MonitorEvent::State { elapsed, state }) => {
+            writeln!(out, "+{:.3}s  {}", elapsed.as_secs_f64(), state_text(state))?;
+            out.flush()
+        }
+        (_, MonitorEvent::Note { elapsed, message }) => {
+            writeln!(status, "+{:.3}s  note: {message}", elapsed.as_secs_f64())
+        }
+    }
+}
+
+pub fn monitor_end(
+    out: &mut impl Write,
+    status: &mut impl Write,
+    format: Format,
+    backend: &str,
+    summary: &MonitorSummary,
+) -> io::Result<()> {
+    if let Some(error) = &summary.error {
+        writeln!(status, "bluevia: {error}")?;
+    }
+    if let Some(error) = &summary.output_error {
+        writeln!(status, "bluevia: writing output failed: {error}")?;
+    }
+    if let Some(error) = &summary.cleanup_error {
+        writeln!(status, "bluevia: closing failed: {error}")?;
+    }
+    writeln!(status, "Stopped ({})", summary.reason.code())?;
+    if format != Format::Ndjson || summary.output_error.is_some() {
+        return Ok(());
+    }
+    write_line(
+        out,
+        &json!({
+            "type": "end",
+            "schema_version": SCHEMA_VERSION,
+            "backend": backend,
+            "reason": summary.reason.code(),
+            "error": summary.error.as_ref().map(ErrorReport::from),
+            "cleanup_error": summary.cleanup_error,
         }),
     )
 }

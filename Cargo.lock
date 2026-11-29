@@ -152,6 +152,7 @@ dependencies = [
  "bluevia-mock",
  "bluevia-opo",
  "bluevia-sony",
+ "futures-channel",
  "futures-util",
 ]
 
