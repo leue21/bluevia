@@ -8,21 +8,22 @@ on:
 permissions:
   contents: read
 
-# A newer push supersedes a run that is still going, so the single
-# self-hosted runner does not work through a backlog.
+# A newer push supersedes a run that is still going.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
-    # Self-hosted on raspberry2 (ARM64, Debian 13; user gh-runner, no sudo,
-    # outbound HTTPS only). The BlueZ backend (bluer, via bluest) links
-    # libdbus, so libdbus-1-dev is preinstalled there.
-    runs-on: [self-hosted, raspberry2]
-    # One runner: a hung job would otherwise block CI for GitHub's 6-hour limit.
-    # A cold build on the Pi takes far longer than an incremental one.
-    timeout-minutes: 60
+    name: make check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux builds the BlueZ backend; macOS also builds the IOBluetooth
+        # (Classic Bluetooth) code, which exists only there.
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
@@ -32,19 +33,19 @@ jobs:
         with:
           persist-credentials: false
 
-      # rustup lives in gh-runner's home; the toolchain itself comes from
-      # rust-toolchain.toml. Build output is kept outside the workspace,
-      # which checkout cleans, so later runs build incrementally.
+      # The BlueZ backend (bluer, via bluest) links libdbus.
+      - name: Install D-Bus headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libdbus-1-dev pkg-config
+
+      # rustup is preinstalled; the toolchain comes from rust-toolchain.toml.
       - name: Set up Rust
         run: |
-          if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
-          fi
-          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
-          echo "CARGO_TARGET_DIR=$HOME/.cache/bluevia/target" >>"$GITHUB_ENV"
-          "$HOME/.cargo/bin/rustup" toolchain install
-          "$HOME/.cargo/bin/rustup" show active-toolchain
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # fmt check, clippy -D warnings, build, tests, tests without the native backend
       - name: Checks

@@ -262,11 +262,9 @@ RUSTUP_HOME=/tmp/bluevia-rustup CARGO_HOME=/tmp/bluevia-cargo make check CARGO='
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs `make check` on every push to `main` and every
-pull request, on the self-hosted runner `raspberry2` (Linux ARM64, Debian 13).
-It needs `libdbus-1-dev` there for the BlueZ backend; rustup and the toolchain
-from `rust-toolchain.toml` are installed into the runner user's home by the
-job. macOS-only code (IOBluetooth, the Classic commands) is not built in CI;
-run `make check` on a Mac for that.
+pull request, on GitHub-hosted Ubuntu and macOS runners. Linux installs
+`libdbus-1-dev` for the BlueZ backend; macOS also builds the IOBluetooth
+(Classic Bluetooth) code. The toolchain comes from `rust-toolchain.toml`.
 
 `third_party/bluer` is bluer 0.16.1, the BlueZ binding Bluest 0.6.9 requires
 on Linux, with twelve one-line fixes so it compiles with Rust 1.100.1. See
