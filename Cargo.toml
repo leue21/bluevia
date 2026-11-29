@@ -24,3 +24,9 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+
+# objc2's debug-only message encoding check rejects CoreBluetooth's NSUUID
+# getUUIDBytes: signature on current macOS ('[16C]' vs '*') and aborts the scan.
+# Release builds never run the check; skip it for objc2 in debug builds too.
+[profile.dev.package.objc2]
+debug-assertions = false
