@@ -245,8 +245,14 @@ Design:
 
 Steps, each keeping the CLI and all tests working:
 
-1. Sessions emit state reports for device-initiated replies and notifications
-   (OPO and Sony); the one-shot paths ignore them.
+1. Done: sessions emit state reports (`Action::Report`) for what the device
+   sends on its own, and the runner passes them to a callback as a
+   brand-neutral `feature::Report`; the one-shot paths drop them. OPO: command
+   `0x0204`, subtype `01` battery (the reply's records without the status byte)
+   and `03` noise mode (`03 01 01 MODE`), observed in HeyMelody traffic with Nord
+   Buds 4; other subtypes are ignored (`06` carries the phone's name). Sony:
+   battery (`13`, `25`) and noise (`69`) notifications once the protocol reply
+   said the table set; replies are not reports.
 2. `DeviceState`, `Capabilities` and `DeviceHandle` with its driver future; the
    one-shot `battery`, `noise` and `gestures` become a handle opened for one
    request. A CLI `monitor` command shows live state and doubles as the test

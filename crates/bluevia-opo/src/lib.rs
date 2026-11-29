@@ -47,6 +47,9 @@ pub mod command {
     /// Typed setting read; with payload `01 01` the current noise mode.
     pub const TYPED_NOISE: u16 = 0x010c;
     pub const SET_NOISE: u16 = 0x0404;
+    /// Sent by the buds on their own; the first payload byte says what changed
+    /// (*observed* in HeyMelody traffic, see [`parse_notification`]).
+    pub const NOTIFY: u16 = 0x0204;
 }
 
 pub const RESPONSE_BIT: u16 = 0x8000;
@@ -399,7 +402,12 @@ pub fn parse_battery(payload: &[u8]) -> Result<Vec<BatteryLevel>, BatteryError> 
     if status != 0 {
         return Err(BatteryError::Status(status));
     }
-    let (&count, entries) = rest.split_first().ok_or(BatteryError::Empty)?;
+    parse_battery_records(rest)
+}
+
+/// `count (component level){count}`, shared by the battery reply and notification.
+fn parse_battery_records(records: &[u8]) -> Result<Vec<BatteryLevel>, BatteryError> {
+    let (&count, entries) = records.split_first().ok_or(BatteryError::Empty)?;
     let count = usize::from(count);
     if entries.len() != count * 2 {
         return Err(BatteryError::Truncated {
@@ -787,12 +795,59 @@ pub fn parse_noise_mode(payload: &[u8]) -> Result<u8, NoiseError> {
     }
 }
 
+/// A change the buds report on their own with [`command::NOTIFY`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notification {
+    /// Subtype `01`: `01 count (component level){count}`, the battery reply's records
+    /// without its status byte (*observed*: `01 03 01 64 02 64 03 00` from Nord Buds 4).
+    Battery(Vec<BatteryLevel>),
+    /// Subtype `03`: `03 01 01 MODE`, the reported noise-mode byte (*observed*: `01`, `04`
+    /// and `10`, the same values the mode query reports).
+    Noise(u8),
+}
+
+/// Parses a [`command::NOTIFY`] payload. Other subtypes (`06` carries the phone's name)
+/// and malformed payloads yield `None`.
+pub fn parse_notification(payload: &[u8]) -> Option<Notification> {
+    match payload {
+        [0x01, records @ ..] => parse_battery_records(records)
+            .ok()
+            .map(Notification::Battery),
+        [0x03, 0x01, 0x01, mode] => Some(Notification::Noise(*mode)),
+        _ => None,
+    }
+}
+
 /// Acknowledgement of a set: payload `00` on success (*observed*).
 pub fn parse_set_reply(payload: &[u8]) -> Result<(), NoiseError> {
     match payload {
         [0x00] => Ok(()),
         [status] => Err(NoiseError::Status(*status)),
         _ => Err(NoiseError::Malformed(payload.to_vec())),
+    }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+
+    #[test]
+    fn parses_battery_and_noise_pushes_and_ignores_other_subtypes() {
+        // Payloads of 0x0204 frames from HeyMelody traffic with Nord Buds 4.
+        let Some(Notification::Battery(levels)) =
+            parse_notification(&[0x01, 0x03, 0x01, 0x64, 0x02, 0x64, 0x03, 0x00])
+        else {
+            panic!("expected a battery notification");
+        };
+        assert_eq!(levels.len(), 3);
+        assert_eq!((levels[0].component, levels[0].percent), (1, 100));
+        assert_eq!(
+            parse_notification(&[0x03, 0x01, 0x01, 0x10]),
+            Some(Notification::Noise(0x10))
+        );
+        assert_eq!(parse_notification(&[0x06, 0x01, 0xc3]), None);
+        assert_eq!(parse_notification(&[0x01, 0x02, 0x01]), None);
+        assert_eq!(parse_notification(&[]), None);
     }
 }
 

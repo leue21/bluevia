@@ -1,6 +1,7 @@
 //! Drives a sans-IO protocol session over a [`ByteLink`]: the only async glue between
 //! sessions and transports.
 
+use crate::feature::Report;
 use crate::time::{Timer, format_duration};
 use bluevia_core::link::ByteLink;
 use bluevia_core::*;
@@ -13,6 +14,8 @@ pub enum Step<T> {
     Send(Vec<u8>),
     /// Call `on_time` at (or after) this time. A later wake-up replaces an earlier one.
     WakeAt(Duration),
+    /// The device reported a change on its own.
+    Report(Report),
     /// The request finished.
     Done(T),
 }
@@ -28,12 +31,14 @@ pub trait Exchange {
 
 /// Runs `exchange` over `link` until it finishes: executes its steps in order (so bytes it
 /// sends before finishing, such as acknowledgements, go out), feeds it received bytes and
-/// wakes it when asked. `limit` bounds each send; the session bounds its own waits.
+/// wakes it when asked. Reports go to `reports` as they arrive. `limit` bounds each send;
+/// the session bounds its own waits.
 pub async fn run<E: Exchange>(
     link: &mut dyn ByteLink,
     exchange: &mut E,
     timer: &dyn Timer,
     limit: Duration,
+    reports: &mut (dyn FnMut(Report) + Send),
 ) -> Result<E::Output> {
     let start = timer.now();
     let elapsed = || timer.now().saturating_sub(start);
@@ -44,6 +49,7 @@ pub async fn run<E: Exchange>(
             match step {
                 Step::Send(bytes) => send(link, &bytes, timer, limit).await?,
                 Step::WakeAt(at) => wake = Some(at),
+                Step::Report(report) => reports(report),
                 Step::Done(output) => return Ok(output),
             }
         }

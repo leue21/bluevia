@@ -12,9 +12,9 @@
 use crate::{
     BatteryLevel, CAPABILITIES_QUERY, CAPABILITIES_SEQUENCE, Frame, GESTURE_SEQUENCE,
     GestureBinding, NOISE_QUERY_SEQUENCE, NOISE_SET_SEQUENCE, NOISE_VERIFY_AGAIN_SEQUENCE,
-    NOISE_VERIFY_SEQUENCE, NoiseMode, Reassembler, battery_query, capability_bits, command,
-    gesture_query, noise_mode_query, noise_mode_set, parse_battery, parse_gestures,
-    parse_noise_mode, parse_set_reply,
+    NOISE_VERIFY_SEQUENCE, NoiseMode, Notification, Reassembler, battery_query, capability_bits,
+    command, gesture_query, noise_mode_query, noise_mode_set, parse_battery, parse_gestures,
+    parse_noise_mode, parse_notification, parse_set_reply,
 };
 use std::fmt;
 use std::time::Duration;
@@ -92,10 +92,25 @@ impl fmt::Display for SessionError {
 
 impl std::error::Error for SessionError {}
 
+/// A change the buds reported on their own, outside any request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Report {
+    Battery {
+        levels: Vec<BatteryLevel>,
+        /// The notification frame.
+        raw: Vec<u8>,
+    },
+    /// The reported mode byte.
+    Noise { reported: u8 },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Send these bytes once.
     Send(Vec<u8>),
+    /// The buds reported a change on their own; it may arrive at any time, also between
+    /// requests, and does not affect the running request.
+    Report(Report),
     /// Call `on_time` at (or after) this time. A later wake-up replaces an earlier one.
     WakeAt(Duration),
     /// The running request finished.
@@ -208,6 +223,18 @@ impl Session {
     pub fn on_bytes(&mut self, bytes: &[u8], now: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
         for frame in self.reassembler.feed(bytes) {
+            if frame.command == command::NOTIFY {
+                if let Some(notification) = parse_notification(&frame.payload) {
+                    actions.push(Action::Report(match notification {
+                        Notification::Battery(levels) => Report::Battery {
+                            levels,
+                            raw: frame.encode().unwrap_or_default(),
+                        },
+                        Notification::Noise(reported) => Report::Noise { reported },
+                    }));
+                }
+                continue;
+            }
             let Some((command, sequence, _)) = self.step.and_then(Step::expects) else {
                 continue;
             };
@@ -544,6 +571,34 @@ mod tests {
         );
         // The session accepts a new request afterwards.
         assert!(!session.request(Request::Battery, LIMIT).is_empty());
+    }
+
+    #[test]
+    fn device_pushes_become_reports_without_affecting_the_request() {
+        let mut session = Session::new(LIMIT);
+        // Outside any request.
+        let pushed = session.on_bytes(&h("aa 0b 00 00 04 02 00 04 00 03 01 01 10"), Duration::ZERO);
+        assert_eq!(pushed, [Action::Report(Report::Noise { reported: 0x10 })]);
+
+        // During the battery request: the push is reported, the reply still completes it.
+        session.request(Request::Battery, Duration::ZERO);
+        session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
+        let battery_push = h("aa 0f 00 00 04 02 00 08 00 01 03 01 64 02 64 03 00");
+        let mut bytes = battery_push.clone();
+        bytes.extend(h("aa 0f 00 00 06 81 25 08 00 00 03 01 64 02 64 03 00"));
+        let actions = session.on_bytes(&bytes, Duration::from_millis(10));
+        let Some(Action::Report(Report::Battery { levels, raw })) = actions.first() else {
+            panic!("expected a battery report first, got {actions:?}");
+        };
+        assert_eq!(levels.len(), 3);
+        assert_eq!(*raw, battery_push);
+        assert!(matches!(done(&actions), Some(Ok(Response::Battery { .. }))));
+        // Unknown subtypes are not reported.
+        assert!(
+            session
+                .on_bytes(&h("aa 0a 00 00 04 02 00 03 00 06 01 c3"), Duration::ZERO)
+                .is_empty()
+        );
     }
 
     #[test]

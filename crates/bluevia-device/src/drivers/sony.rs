@@ -3,13 +3,16 @@
 use crate::Context;
 use crate::classic::ClassicDriver;
 use crate::feature::{
-    BatteryComponent, BatteryStatus, Feature, NoiseMode, NoiseStatus, Protocol, ReportedMode,
+    BatteryComponent, BatteryStatus, Feature, NoiseMode, NoiseStatus, Protocol, Report,
+    ReportedMode,
 };
 use crate::runner::{self, Exchange, Step};
 use crate::time::format_duration;
 use bluevia_core::link::ByteLink;
 use bluevia_core::*;
-use bluevia_sony::session::{Action, Request, Response, Session, SessionError};
+use bluevia_sony::session::{
+    Action, Report as SonyReport, Request, Response, Session, SessionError,
+};
 use std::time::Duration;
 
 pub struct SonyDriver;
@@ -41,19 +44,7 @@ impl ClassicDriver for SonyDriver {
             else {
                 return Err(unexpected("battery"));
             };
-            Ok(BatteryStatus {
-                protocol: Protocol::Sony,
-                components: levels
-                    .iter()
-                    .map(|level| BatteryComponent {
-                        id: None,
-                        name: Some(level.component.name()),
-                        percent: level.percent,
-                        charging: Some(level.charging),
-                    })
-                    .collect(),
-                raw: raw.concat(),
-            })
+            Ok(battery_status(&levels, raw.concat()))
         })
     }
 
@@ -107,7 +98,8 @@ async fn exchange(link: &mut dyn ByteLink, request: Request, cx: &Context<'_>) -
         session: &mut session,
         request,
     };
-    runner::run(link, &mut exchange, cx.timer, cx.limit)
+    // One-shot calls have no state to update, so reports are dropped.
+    runner::run(link, &mut exchange, cx.timer, cx.limit, &mut |_| {})
         .await?
         .map_err(|error| to_error(error, cx.limit))
 }
@@ -118,12 +110,34 @@ pub struct SonyExchange<'s> {
     pub request: Request,
 }
 
+fn battery_status(levels: &[bluevia_sony::BatteryLevel], raw: Vec<u8>) -> BatteryStatus {
+    BatteryStatus {
+        protocol: Protocol::Sony,
+        components: levels
+            .iter()
+            .map(|level| BatteryComponent {
+                id: None,
+                name: Some(level.component.name()),
+                percent: level.percent,
+                charging: Some(level.charging),
+            })
+            .collect(),
+        raw,
+    }
+}
+
 fn steps(actions: Vec<Action>) -> Vec<Step<std::result::Result<Response, SessionError>>> {
     actions
         .into_iter()
         .map(|action| match action {
             Action::Send(bytes) => Step::Send(bytes),
             Action::WakeAt(at) => Step::WakeAt(at),
+            Action::Report(SonyReport::Battery { levels, raw }) => {
+                Step::Report(Report::Battery(battery_status(&levels, raw)))
+            }
+            Action::Report(SonyReport::Noise(state)) => {
+                Step::Report(Report::Noise(ReportedMode::from_sony(&state)))
+            }
             Action::Done(result) => Step::Done(result),
         })
         .collect()

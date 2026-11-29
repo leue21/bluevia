@@ -136,6 +136,13 @@ impl ReportedMode {
     }
 }
 
+/// A change a device reported on its own, outside any request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Report {
+    Battery(BatteryStatus),
+    Noise(ReportedMode),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoiseStatus {
     pub protocol: Protocol,

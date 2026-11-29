@@ -16,11 +16,12 @@
 
 use crate::frame::{DataType, Frame, Reassembler, flip};
 use crate::hex;
+use crate::message::TableSet;
 use crate::message::{
     BatteryLevel, FIRMWARE_REQUEST, FUNCTIONS_REQUEST, Function, INFO_FIRMWARE, INFO_MODEL,
-    MODEL_REQUEST, NoiseMode, NoiseState, PROTOCOL_REQUEST, ProtocolInfo, battery_request,
-    battery_types, command, is_battery_report, is_noise_report, noise_request, noise_type,
-    parse_battery, parse_functions, parse_noise, parse_protocol, parse_text,
+    MODEL_REQUEST, NoiseMode, NoiseState, PROTOCOL_REQUEST, ProtocolInfo, battery_commands,
+    battery_request, battery_types, command, is_battery_report, is_noise_report, noise_request,
+    noise_type, parse_battery, parse_functions, parse_noise, parse_protocol, parse_text,
 };
 use std::fmt;
 use std::time::Duration;
@@ -126,12 +127,26 @@ impl fmt::Display for SessionError {
 
 impl std::error::Error for SessionError {}
 
+/// A change the device reported on its own (a `..NTFY..` message).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Report {
+    Battery {
+        levels: Vec<BatteryLevel>,
+        /// The notification payload.
+        raw: Vec<u8>,
+    },
+    Noise(NoiseState),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// Send these bytes once.
     Send(Vec<u8>),
     /// Call `on_time` at (or after) this time. A later wake-up replaces an earlier one.
     WakeAt(Duration),
+    /// The device reported a change on its own; it may arrive at any time once the
+    /// protocol reply said the table set, also between requests.
+    Report(Report),
     Done(Result<Response, SessionError>),
 }
 
@@ -264,6 +279,11 @@ impl Session {
                         continue;
                     }
                     self.last_received = Some(frame.sequence);
+                    if frame.data_type == DataType::Table1
+                        && let Some(report) = self.report(&frame.payload)
+                    {
+                        actions.push(Action::Report(report));
+                    }
                     if frame.data_type == DataType::Table1 && self.expects(&frame.payload) {
                         if let Some(sent) = self.in_flight.take() {
                             // The reply implies the acknowledgement that may still follow.
@@ -347,12 +367,35 @@ impl Session {
         }
     }
 
-    fn expects(&self, payload: &[u8]) -> bool {
-        let set = self.info.as_ref().map(|i| i.protocol.set).or(self
+    /// The report in a notification, once the table set is known. Unreadable
+    /// notifications are left out.
+    fn report(&self, payload: &[u8]) -> Option<Report> {
+        let set = self.table_set()?;
+        let (_, _, battery_notify) = battery_commands(set);
+        match *payload.first()? {
+            c if c == battery_notify => {
+                parse_battery(set, payload)
+                    .ok()
+                    .map(|levels| Report::Battery {
+                        levels,
+                        raw: payload.to_vec(),
+                    })
+            }
+            command::NOISE_NTFY => parse_noise(set, payload).ok().map(Report::Noise),
+            _ => None,
+        }
+    }
+
+    fn table_set(&self) -> Option<TableSet> {
+        self.info.as_ref().map(|i| i.protocol.set).or(self
             .connecting
             .protocol
             .as_ref()
-            .map(|p| p.set));
+            .map(|p| p.set))
+    }
+
+    fn expects(&self, payload: &[u8]) -> bool {
+        let set = self.table_set();
         match &self.step {
             Some(Step::Protocol) => payload.first() == Some(&command::PROTOCOL_RET),
             Some(Step::Model) => payload.starts_with(&[command::INFO_RET, INFO_MODEL]),
@@ -738,6 +781,40 @@ mod tests {
     }
 
     #[test]
+    fn notifications_become_reports_once_the_table_set_is_known() {
+        // Before the protocol reply the set is unknown: acknowledged, not reported.
+        let mut session = Session::new(LIMIT);
+        let early = session.on_bytes(&msg(0, "69 15 01 01 01 02 00 14"), at(0));
+        assert_eq!(early, [Action::Send(ack(1))]);
+
+        let (mut session, _, _) = connect(Request::Info, "02 21 10 68 10");
+        let noise = session.on_bytes(&msg(0, "69 15 01 01 01 02 00 14"), at(30));
+        let [Action::Send(_), Action::Report(Report::Noise(state))] = noise.as_slice() else {
+            panic!("expected an ack and a noise report, got {noise:?}");
+        };
+        assert_eq!(state.mode(), Some(NoiseMode::Ambient));
+        let battery = session.on_bytes(&msg(1, "25 01 46 00 50 01"), at(40));
+        let [
+            Action::Send(_),
+            Action::Report(Report::Battery { levels, raw }),
+        ] = battery.as_slice()
+        else {
+            panic!("expected an ack and a battery report, got {battery:?}");
+        };
+        assert_eq!(levels.len(), 2);
+        assert_eq!(*raw, h("25 01 46 00 50 01"));
+        // Replies (RET) are not reports; unreadable notifications are left out.
+        assert_eq!(
+            session.on_bytes(&msg(0, "67 15 01 01 01 02 00 14"), at(50)),
+            [Action::Send(ack(1))]
+        );
+        assert_eq!(
+            session.on_bytes(&msg(1, "69 30 01"), at(60)),
+            [Action::Send(ack(0))]
+        );
+    }
+
+    #[test]
     fn model_and_firmware_are_optional() {
         let mut session = Session::new(LIMIT);
         session.request(Request::Info, at(0));
@@ -841,9 +918,17 @@ mod tests {
         assert_eq!(sends(&change), [ack(1), msg(1, "68 15 01 01 01 02 00 14")]);
         let acked = session.on_bytes(&ack(0), at(50));
         assert_eq!(acked, [Action::WakeAt(at(1050))]);
-        // An intermediate notification does not end the wait.
+        // An intermediate notification is reported but does not end the wait.
         let moving = session.on_bytes(&msg(1, "69 15 00 01 00 02 00 14"), at(60));
-        assert_eq!(moving, [Action::Send(ack(0)), Action::WakeAt(at(1050))]);
+        let intermediate = parse_noise(TableSet::Two, &h("69 15 00 01 00 02 00 14")).unwrap();
+        assert_eq!(
+            moving,
+            [
+                Action::Send(ack(0)),
+                Action::Report(Report::Noise(intermediate)),
+                Action::WakeAt(at(1050))
+            ]
+        );
         let finished = session.on_bytes(&msg(0, "69 15 01 01 01 02 00 14"), at(70));
         let Some(Ok(Response::NoiseSet {
             previous,

@@ -2,7 +2,7 @@
 
 use crate::feature::{
     BatteryComponent, BatteryStatus, Feature, GestureTable, NoiseMode, NoiseStatus, Protocol,
-    ReportedMode,
+    Report, ReportedMode,
 };
 use crate::runner::{self, Exchange, Step};
 use crate::time::{Timer, bounded, format_duration};
@@ -10,7 +10,7 @@ use crate::{Context, Driver};
 use bluevia_core::link::{ByteLink, GattLink};
 use bluevia_core::*;
 use bluevia_opo as opo;
-use bluevia_opo::session::{Action, Request, Response, Session, SessionError};
+use bluevia_opo::session::{Action, Report as OpoReport, Request, Response, Session, SessionError};
 use std::time::Duration;
 
 pub struct OpoDriver;
@@ -50,19 +50,7 @@ impl Driver for OpoDriver {
             else {
                 return Err(unexpected("battery"));
             };
-            Ok(BatteryStatus {
-                protocol: Protocol::Opo,
-                components: levels
-                    .iter()
-                    .map(|level| BatteryComponent {
-                        id: Some(level.component),
-                        name: level.name(),
-                        percent: level.percent,
-                        charging: Some(level.charging),
-                    })
-                    .collect(),
-                raw,
-            })
+            Ok(battery_status(&levels, raw))
         })
     }
 
@@ -139,7 +127,16 @@ async fn exchange(
 ) -> Result<Response> {
     let mut link = open_link(services, cx).await?;
     let mut session = Session::new(cx.limit);
-    run(&mut link, &mut session, request, cx.timer, cx.limit).await
+    // One-shot calls have no state to update, so reports are dropped.
+    run(
+        &mut link,
+        &mut session,
+        request,
+        cx.timer,
+        cx.limit,
+        &mut |_| {},
+    )
+    .await
 }
 
 async fn open_link<'a>(services: &'a [Service<'a>], cx: &Context<'_>) -> Result<GattLink<'a>> {
@@ -167,12 +164,34 @@ pub struct OpoExchange<'s> {
     pub request: Request,
 }
 
+fn battery_status(levels: &[opo::BatteryLevel], raw: Vec<u8>) -> BatteryStatus {
+    BatteryStatus {
+        protocol: Protocol::Opo,
+        components: levels
+            .iter()
+            .map(|level| BatteryComponent {
+                id: Some(level.component),
+                name: level.name(),
+                percent: level.percent,
+                charging: Some(level.charging),
+            })
+            .collect(),
+        raw,
+    }
+}
+
 fn steps(actions: Vec<Action>) -> Vec<Step<std::result::Result<Response, SessionError>>> {
     actions
         .into_iter()
         .map(|action| match action {
             Action::Send(bytes) => Step::Send(bytes),
             Action::WakeAt(at) => Step::WakeAt(at),
+            Action::Report(OpoReport::Battery { levels, raw }) => {
+                Step::Report(Report::Battery(battery_status(&levels, raw)))
+            }
+            Action::Report(OpoReport::Noise { reported }) => {
+                Step::Report(Report::Noise(ReportedMode::from_opo(reported)))
+            }
             Action::Done(result) => Step::Done(result),
         })
         .collect()
@@ -194,16 +213,17 @@ impl Exchange for OpoExchange<'_> {
     }
 }
 
-/// Drives `session` over `link` for one request.
+/// Drives `session` over `link` for one request; reports go to `reports`.
 pub async fn run(
     link: &mut dyn ByteLink,
     session: &mut Session,
     request: Request,
     timer: &dyn Timer,
     limit: Duration,
+    reports: &mut (dyn FnMut(Report) + Send),
 ) -> Result<Response> {
     let mut exchange = OpoExchange { session, request };
-    runner::run(link, &mut exchange, timer, limit)
+    runner::run(link, &mut exchange, timer, limit, reports)
         .await?
         .map_err(|error| to_error(error, limit))
 }
@@ -216,5 +236,90 @@ fn to_error(error: SessionError, limit: Duration) -> Error {
         ),
         SessionError::Busy => Error::new(ErrorKind::Busy, error.to_string()),
         other => Error::new(ErrorKind::Backend, other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::FutureExt;
+    use std::collections::VecDeque;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::Mutex;
+
+    fn h(text: &str) -> Vec<u8> {
+        text.split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect()
+    }
+
+    struct Clock;
+
+    impl Timer for Clock {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn sleep_until(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    /// Answers each write with the next scripted chunk.
+    struct Script {
+        answers: Mutex<VecDeque<Vec<u8>>>,
+        pending: VecDeque<Vec<u8>>,
+    }
+
+    impl ByteLink for Script {
+        fn send<'a>(&'a self, _: &'a [u8]) -> Operation<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn receive(&mut self) -> Operation<'_, Option<Vec<u8>>> {
+            if let Some(next) = self.answers.get_mut().unwrap().pop_front() {
+                self.pending.push_back(next);
+            }
+            let next = self.pending.pop_front();
+            Box::pin(async move { Ok(next) })
+        }
+    }
+
+    #[test]
+    fn pushes_during_a_request_reach_the_report_callback() {
+        // Nord Buds 4 frames: capabilities reply, then a battery push before the reply.
+        let capabilities = h("aa 10 00 00 00 81 23 09 00 00 ff 77 d0 ab 45 14 02 8e");
+        let push = h("aa 0f 00 00 04 02 00 08 00 01 03 01 64 02 64 03 00");
+        let reply = h("aa 0f 00 00 06 81 25 08 00 00 03 01 64 02 64 03 00");
+        let mut link = Script {
+            answers: Mutex::new(VecDeque::from([capabilities, [push, reply].concat()])),
+            pending: VecDeque::new(),
+        };
+        let mut session = Session::new(Duration::from_secs(5));
+        let mut reports = Vec::new();
+        let response = run(
+            &mut link,
+            &mut session,
+            Request::Battery,
+            &Clock,
+            Duration::from_secs(5),
+            &mut |report| reports.push(report),
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+        assert!(matches!(response, Response::Battery { .. }));
+        let [Report::Battery(status)] = reports.as_slice() else {
+            panic!("expected one battery report, got {reports:?}");
+        };
+        assert_eq!(status.protocol, Protocol::Opo);
+        let parts: Vec<_> = status
+            .components
+            .iter()
+            .map(|c| (c.name, c.percent))
+            .collect();
+        assert_eq!(
+            parts,
+            [(Some("left"), 100), (Some("right"), 100), (Some("case"), 0)]
+        );
     }
 }
