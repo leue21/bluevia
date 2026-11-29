@@ -193,6 +193,7 @@ cargo run -p bluevia-cli -- --replay captures/device.json \
 | `bluevia-device` | Feature model (battery, noise, gestures), driver registry (OPO, Battery Service), session runner; runtime-independent |
 | `bluevia-iobluetooth` | Classic Bluetooth on macOS through IOBluetooth: paired devices, SDP lookup, RFCOMM channels as byte links; the only crate allowed `unsafe` |
 | `bluevia-opo` | OPO frame encoding/decoding and battery parsing for some OnePlus/OPPO earbuds; no I/O |
+| `bluevia-sony` | Sony headphone protocol over RFCOMM: frames, acknowledgements and resends, connect sequence, battery and noise control as a sans-IO session; not yet tried on hardware or reachable from the CLI |
 | `bluevia-cli` | Bounded scanning, service discovery, opt-in reads, text and JSON output |
 
 Library APIs include read, write-with-response, write-without-response, and

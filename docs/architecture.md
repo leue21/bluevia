@@ -151,8 +151,14 @@ Migration, each step keeping hardware-verified frames byte for byte:
    owns all IOBluetooth objects and runs their run loop. Listing paired devices
    is verified on hardware; opening, writing and closing RFCOMM channels are not
    yet. Closing only ends a baseband connection that opening created.
-4. `bluevia-sony`: protocol query and support functions first, then battery and
-   noise control.
+4. In progress: `bluevia-sony` has the frame codec (markers, escaping, checksum),
+   the acknowledgement rules (one message in flight, 750 ms resends, at most 10,
+   duplicate detection) and a sans-IO session that connects (protocol request,
+   model, firmware, support functions) and then reads the battery and reads or
+   sets noise control in the layout the device reports. It follows PairFree's
+   documented facts and is tested with constructed frames only; no Sony device has
+   answered it yet. Next: a Sony driver in `bluevia-device` that opens the set 2
+   service (else set 1) through `ClassicAdapter`, and the CLI wiring.
 
 The Classic transports follow the reviewed implementations: SDP service
 selection, partial frames and model-specific startup sequences. RFCOMM backends
