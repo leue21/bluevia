@@ -204,6 +204,7 @@ cargo run -p bluevia-cli -- --replay captures/device.json \
 | `bluevia-iobluetooth` | Classic Bluetooth on macOS through IOBluetooth: paired devices, SDP lookup, RFCOMM channels as byte links; the only crate allowed `unsafe` |
 | `bluevia-opo` | OPO frame encoding/decoding and battery parsing for some OnePlus/OPPO earbuds; no I/O |
 | `bluevia-sony` | Sony headphone protocol over RFCOMM: frames, acknowledgements and resends, connect sequence, battery and noise control as a sans-IO session; not yet tried on hardware |
+| `bluevia-ffi` | UniFFI bindings for Swift: device list, live device handles, state subscriptions; owns the Tokio runtime; `Bluevia.mock()` for UI work without hardware |
 | `bluevia-cli` | Bounded scanning, service discovery, opt-in reads, text and JSON output |
 
 Library APIs include read, write-with-response, write-without-response, and
@@ -262,6 +263,16 @@ user toolchain unchanged. While those temporary directories remain available:
 ```sh
 RUSTUP_HOME=/tmp/bluevia-rustup CARGO_HOME=/tmp/bluevia-cargo make check CARGO='cargo +stable'
 ```
+
+## Swift bindings
+
+`bluevia-ffi` exposes a small API through [UniFFI](https://github.com/mozilla/uniffi-rs)
+(MPL-2.0, used unmodified as a dependency): `Bluevia.native()` or `Bluevia.mock()`,
+`listDevices`, `open`, and per device `state`, `battery`, `noise`, `gestures`,
+`subscribe` (a `StateListener` receives every new state) and `close`. It owns a Tokio
+runtime; Swift only awaits. `make bindings` writes `bluevia_ffi.swift`, its C header and
+module map to `target/bindings/swift`; link `target/debug/libbluevia_ffi.a` with the
+CoreBluetooth, IOBluetooth and Foundation frameworks.
 
 ## Continuous integration
 

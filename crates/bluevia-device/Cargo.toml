@@ -12,6 +12,11 @@ bluevia-opo.workspace = true
 bluevia-sony.workspace = true
 futures-channel.workspace = true
 futures-util.workspace = true
+tokio = { workspace = true, optional = true }
+
+[features]
+# `time::TokioTimer`, for callers that run on Tokio.
+tokio = ["dep:tokio"]
 
 [dev-dependencies]
 bluevia-mock.workspace = true

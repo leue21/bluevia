@@ -273,7 +273,17 @@ Steps, each keeping the CLI and all tests working:
    `list` for one overview of both. It uses the caller's `Timer`, connects to
    nothing and sends nothing. The CLI's `scan`, `paired` and device lookup are
    thin calls into it.
-4. `bluevia-ffi` with UniFFI bindings for Swift.
+4. Done: `bluevia-ffi` with UniFFI 0.33 (proc macros, no UDL): `Bluevia`
+   (`native`, `mock`, `list_devices`, `open`), `Device` (`state`, `battery`,
+   `noise`, `gestures`, `subscribe`, `close`), the foreign `StateListener`
+   trait, records and enums for state, values and errors. It owns a Tokio
+   runtime; async calls run there and are awaited from any executor. UniFFI's
+   generated scaffolding uses `unsafe`, so the crate sets its own lints instead
+   of the workspace's `forbid`; bluevia's code in it has none. `Bluevia.mock()`
+   has no Classic adapter, so tests never touch the machine's Bluetooth.
+   Verified by a Rust test of the exported API and a Swift program linked
+   against the static library, both on the mock; `make bindings` generates
+   the Swift files.
 5. The macOS menu-bar app.
 
 ## Next milestones

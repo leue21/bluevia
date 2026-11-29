@@ -1,6 +1,6 @@
 CARGO ?= cargo
 
-.PHONY: check build test fmt
+.PHONY: check build test fmt bindings
 check:
 	$(CARGO) fmt --all -- --check
 	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
@@ -16,3 +16,11 @@ test:
 
 fmt:
 	$(CARGO) fmt --all
+
+# Swift bindings for bluevia-ffi (generated, not committed).
+SWIFT_OUT ?= target/bindings/swift
+DYLIB_EXT := $(if $(filter Darwin,$(shell uname)),dylib,so)
+bindings:
+	$(CARGO) build -p bluevia-ffi --locked
+	$(CARGO) run -p bluevia-ffi --bin uniffi-bindgen --locked -- generate \
+		--library target/debug/libbluevia_ffi.$(DYLIB_EXT) --language swift --out-dir $(SWIFT_OUT)
