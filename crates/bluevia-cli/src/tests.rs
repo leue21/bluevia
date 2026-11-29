@@ -1,0 +1,1483 @@
+use crate::args::*;
+use crate::commands::*;
+use crate::render;
+use bluevia_core::*;
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+const LIMIT: Duration = Duration::from_secs(10);
+const SESSION: Session = Session {
+    discovery_timeout: LIMIT,
+    timeout: LIMIT,
+};
+
+fn parse_args(args: &[&str]) -> std::result::Result<Parsed, UsageError> {
+    parse(args.iter().map(|arg| arg.to_string()))
+}
+
+fn run_options(args: &[&str]) -> Options {
+    match parse_args(args).unwrap() {
+        Parsed::Run(options) => options,
+        Parsed::Help(topic) => panic!("expected a command, got help for {topic:?}"),
+    }
+}
+
+#[test]
+fn parses_scan_options() {
+    let options = run_options(&[
+        "--mock",
+        "scan",
+        "--duration",
+        "1500ms",
+        "--service",
+        "180f",
+        "--name",
+        "UGREEN",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(options.source, Source::Mock);
+    assert_eq!(options.format, Format::Json);
+    let Command::Scan {
+        filter,
+        name,
+        duration,
+        timeout,
+    } = options.command
+    else {
+        panic!("expected scan");
+    };
+    assert_eq!(duration, Duration::from_millis(1500));
+    assert_eq!(timeout, Duration::from_secs(10));
+    assert_eq!(name.as_deref(), Some("UGREEN"));
+    assert_eq!(
+        filter.services,
+        vec![Uuid::from_u128(0x0000180f_0000_1000_8000_00805f9b34fb)]
+    );
+}
+
+#[test]
+fn parses_inspect_options_and_defaults() {
+    let options = run_options(&["inspect", "device", "--read-all", "--timeout", "1m"]);
+    assert_eq!(options.format, Format::Text);
+    assert!(matches!(
+        options.command,
+        Command::Inspect { id, session, read_all: true }
+            if id.0 == "device"
+                && session.discovery_timeout == Duration::from_secs(5)
+                && session.timeout == Duration::from_secs(60)
+    ));
+}
+
+#[test]
+fn rejects_invalid_arguments() {
+    for args in [
+        vec!["--mock"],
+        vec!["scan", "--read-all"],
+        vec!["scan", "--discovery-timeout", "5s"],
+        vec!["scan", "--duration", "0s"],
+        vec!["scan", "--duration", "301s"],
+        vec!["scan", "--duration", "5"],
+        vec!["scan", "--duration", "5h"],
+        vec!["scan", "--duration", "1s", "--duration", "2s"],
+        vec!["scan", "--service", "oops"],
+        vec!["scan", "--service", "18f"],
+        vec!["scan", "--name", ""],
+        vec!["scan", "extra"],
+        vec!["scan", "--format", "yaml"],
+        vec!["inspect"],
+        vec!["inspect", "a", "b"],
+        vec!["inspect", "device", "--duration", "5s"],
+        vec!["inspect", "device", "--service", "180f"],
+        vec!["inspect", "device", "--name", "x"],
+        vec!["connect", "device"],
+        vec!["help", "connect"],
+        vec!["--unknown"],
+        vec!["inspect", "device", "--format", "ndjson"],
+        vec!["read", "device"],
+        vec!["read", "device", "--service", "180f"],
+        vec!["read", "device", "--characteristic", "2a19"],
+        vec![
+            "read",
+            "device",
+            "--service",
+            "180f",
+            "--service",
+            "180a",
+            "--characteristic",
+            "2a19",
+        ],
+        vec![
+            "read",
+            "device",
+            "--service",
+            "180f",
+            "--characteristic",
+            "2a19",
+            "--duration",
+            "5s",
+        ],
+        vec!["read", "--service", "180f", "--characteristic", "2a19"],
+        vec![
+            "watch",
+            "device",
+            "--service",
+            "180f",
+            "--characteristic",
+            "2a19",
+            "--format",
+            "json",
+        ],
+        vec![
+            "watch",
+            "device",
+            "--service",
+            "180f",
+            "--characteristic",
+            "2a19",
+            "--duration",
+            "25h",
+        ],
+        vec![
+            "watch",
+            "device",
+            "--service",
+            "180f",
+            "--characteristic",
+            "2a19",
+            "--read-all",
+        ],
+    ] {
+        assert!(parse_args(&args).is_err(), "accepted {args:?}");
+    }
+}
+
+#[test]
+fn removed_flags_explain_their_replacement() {
+    let error = parse_args(&["scan", "--seconds", "5"]).unwrap_err();
+    assert!(error.message.contains("--duration"));
+    let error = parse_args(&["inspect", "device", "--read"]).unwrap_err();
+    assert!(error.message.contains("--read-all"));
+}
+
+#[test]
+fn usage_errors_point_to_command_help() {
+    let error = parse_args(&["inspect", "device", "--duration", "5s"]).unwrap_err();
+    assert_eq!(error.topic, Topic::Inspect);
+    assert_eq!(error.topic.help_command(), "bluevia help inspect");
+}
+
+#[test]
+fn resolves_help_topics() {
+    for (args, topic) in [
+        (vec![], Topic::General),
+        (vec!["--help"], Topic::General),
+        (vec!["help"], Topic::General),
+        (vec!["help", "scan"], Topic::Scan),
+        (vec!["scan", "--help"], Topic::Scan),
+        (vec!["inspect", "-h"], Topic::Inspect),
+    ] {
+        assert!(
+            matches!(parse_args(&args), Ok(Parsed::Help(t)) if t == topic),
+            "{args:?}"
+        );
+    }
+    assert!(Topic::Scan.help().contains("Examples:"));
+    assert!(Topic::Inspect.help().contains("Examples:"));
+}
+
+#[test]
+fn detects_requested_format_for_usage_errors() {
+    let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        requested_format(&args(&["--format", "json", "bogus"])),
+        Format::Json
+    );
+    assert_eq!(requested_format(&args(&["bogus"])), Format::Text);
+}
+
+#[test]
+fn uuid_shorthand_round_trips() {
+    let battery = parse_uuid("180f").unwrap();
+    assert_eq!(battery.to_string(), "0000180f-0000-1000-8000-00805f9b34fb");
+    assert_eq!(parse_uuid("0x2A19"), parse_uuid("2a19"));
+    assert_eq!(parse_uuid("0000180f"), Some(battery));
+    assert_eq!(
+        parse_uuid("0000180f-0000-1000-8000-00805f9b34fb"),
+        Some(battery)
+    );
+    assert_eq!(parse_uuid("0x0000180f-0000-1000-8000-00805f9b34fb"), None);
+    assert_eq!(render::short_uuid(battery), "180f");
+    assert_eq!(
+        render::short_uuid(parse_uuid("12345678").unwrap()),
+        "12345678"
+    );
+    let custom = Uuid::from_u128(0x1234);
+    assert_eq!(render::short_uuid(custom), custom.to_string());
+}
+
+#[test]
+fn formats_durations() {
+    assert_eq!(format_duration(Duration::from_secs(5)), "5s");
+    assert_eq!(format_duration(Duration::from_millis(1500)), "1500ms");
+    assert_eq!(format_duration(Duration::from_secs(300)), "5m");
+    assert_eq!(format_duration(Duration::from_secs(7200)), "2h");
+}
+
+#[tokio::test]
+async fn demo_inspection_reads_battery_and_closes_session() {
+    let adapter = bluevia_mock::MockAdapter::demo();
+    let device = find_device(&adapter, &DeviceId("mock:battery".into()), LIMIT)
+        .await
+        .unwrap();
+    assert!(!adapter.is_scanning());
+    let mut connection = device.device.connect().await.unwrap();
+    let report = inspect(connection.as_mut(), true, LIMIT).await;
+    assert!(report.complete());
+    assert_eq!(report.services[0].characteristics[0].value, Some(vec![85]));
+    assert_eq!(
+        connection.services().await.err().unwrap().kind,
+        ErrorKind::Disconnected
+    );
+}
+
+#[tokio::test]
+async fn scan_filters_names_case_insensitively() {
+    let outcome = execute(
+        Command::Scan {
+            filter: ScanFilter::default(),
+            name: Some("DEMO".into()),
+            duration: Duration::from_millis(10),
+            timeout: LIMIT,
+        },
+        &Source::Mock,
+    )
+    .await
+    .unwrap();
+    let Outcome::Scan { devices } = &outcome else {
+        panic!("expected scan");
+    };
+    assert_eq!(devices.len(), 1);
+    let mut out = Vec::new();
+    let mut status = Vec::new();
+    render::outcome(&mut out, &mut status, Format::Text, "mock", &outcome).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.starts_with("ID "));
+    assert!(out.contains("mock:battery"));
+    assert!(out.contains("[services: 180f]"));
+    assert_eq!(
+        String::from_utf8(status).unwrap(),
+        "1 device found (backend: mock)\n"
+    );
+
+    let outcome = execute(
+        Command::Scan {
+            filter: ScanFilter::default(),
+            name: Some("UGREEN".into()),
+            duration: Duration::from_millis(10),
+            timeout: LIMIT,
+        },
+        &Source::Mock,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(outcome, Outcome::Scan { devices } if devices.is_empty()));
+}
+
+#[tokio::test]
+async fn inspect_renders_text_and_json() {
+    let outcome = execute(
+        Command::Inspect {
+            id: DeviceId("mock:battery".into()),
+            session: SESSION,
+            read_all: true,
+        },
+        &Source::Mock,
+    )
+    .await
+    .unwrap();
+    assert!(outcome.complete());
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Text, "mock", &outcome).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Service 180f"));
+    assert!(text.contains("  2a19  [read, notify]  value: 55"));
+
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "mock", &outcome).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["schema_version"], 3);
+    assert_eq!(json["complete"], true);
+    assert_eq!(json["services"][0]["characteristics"][0]["value"][0], 85);
+}
+
+#[tokio::test]
+async fn unknown_device_is_a_structured_not_found_failure() {
+    let error = execute(
+        Command::Inspect {
+            id: DeviceId("missing".into()),
+            session: Session {
+                discovery_timeout: Duration::from_millis(10),
+                timeout: LIMIT,
+            },
+            read_all: false,
+        },
+        &Source::Mock,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(error.error.kind, ErrorKind::NotFound);
+    let mut out = Vec::new();
+    render::failure(&mut out, "mock", &error).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["schema_version"], 3);
+    assert_eq!(json["backend"], "mock");
+    assert_eq!(json["error"]["code"], "not_found");
+    assert!(
+        json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing")
+    );
+}
+
+#[test]
+fn usage_failure_json_uses_usage_code() {
+    let error = parse_args(&["scan", "--read-all"]).unwrap_err();
+    let mut out = Vec::new();
+    render::usage_failure(&mut out, Format::Json, &error).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["error"]["code"], "usage");
+    assert!(json["backend"].is_null());
+}
+
+#[derive(Clone, Copy)]
+enum Behavior {
+    Value(u8),
+    Fail,
+    Pending,
+}
+
+struct TestCharacteristic(Behavior);
+impl Characteristic for TestCharacteristic {
+    fn uuid(&self) -> Uuid {
+        Uuid::nil()
+    }
+    fn properties(&self) -> Properties {
+        Properties {
+            read: true,
+            ..Properties::default()
+        }
+    }
+    fn read(&self) -> Operation<'_, Vec<u8>> {
+        Box::pin(async move {
+            match self.0 {
+                Behavior::Value(value) => Ok(vec![value]),
+                Behavior::Fail => Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "injected read failure",
+                )),
+                Behavior::Pending => std::future::pending().await,
+            }
+        })
+    }
+    fn write<'a>(&'a self, _: &'a [u8], _: WriteMode) -> Operation<'a, ()> {
+        Box::pin(async { Err(Error::new(ErrorKind::Unsupported, "test is read-only")) })
+    }
+    fn subscribe(&self) -> Operation<'_, Events<'_, Vec<u8>>> {
+        Box::pin(async { Err(Error::new(ErrorKind::Unsupported, "test is read-only")) })
+    }
+}
+
+struct TestConnection {
+    reads: Vec<Behavior>,
+    discovery: Behavior,
+    cleanup: Behavior,
+    cleanup_attempted: bool,
+}
+
+impl TestConnection {
+    fn new(reads: Vec<Behavior>) -> Self {
+        Self {
+            reads,
+            discovery: Behavior::Value(0),
+            cleanup: Behavior::Value(0),
+            cleanup_attempted: false,
+        }
+    }
+}
+
+impl Connection for TestConnection {
+    fn services(&self) -> Operation<'_, Vec<Service<'_>>> {
+        Box::pin(async move {
+            match self.discovery {
+                Behavior::Fail => {
+                    return Err(Error::new(ErrorKind::Backend, "injected discovery failure"));
+                }
+                Behavior::Pending => return std::future::pending().await,
+                Behavior::Value(_) => (),
+            }
+            Ok(vec![Service {
+                uuid: Uuid::nil(),
+                characteristics: self
+                    .reads
+                    .iter()
+                    .map(|b| Box::new(TestCharacteristic(*b)) as Box<dyn Characteristic>)
+                    .collect(),
+            }])
+        })
+    }
+    fn disconnect(&mut self) -> Operation<'_, ()> {
+        Box::pin(async move {
+            self.cleanup_attempted = true;
+            match self.cleanup {
+                Behavior::Fail => Err(Error::new(ErrorKind::Backend, "injected cleanup failure")),
+                Behavior::Pending => std::future::pending().await,
+                Behavior::Value(_) => Ok(()),
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn failed_read_and_cleanup_preserve_inventory_and_other_values() {
+    let mut connection =
+        TestConnection::new(vec![Behavior::Value(1), Behavior::Fail, Behavior::Value(3)]);
+    connection.cleanup = Behavior::Fail;
+    let report = inspect(&mut connection, true, LIMIT).await;
+    assert!(!report.complete());
+    let entries = &report.services[0].characteristics;
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].value, Some(vec![1]));
+    assert_eq!(entries[1].read_status, ReadStatus::Failed);
+    let error = entries[1].error.as_ref().unwrap();
+    assert_eq!(error.code, "permission_denied");
+    assert!(error.message.contains("injected read failure"));
+    assert_eq!(entries[2].value, Some(vec![3]));
+    let cleanup = report.cleanup_error.unwrap();
+    assert_eq!(cleanup.code, "backend");
+    assert!(cleanup.message.contains("injected cleanup failure"));
+    assert!(connection.cleanup_attempted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn each_read_has_its_own_deadline() {
+    let mut connection = TestConnection::new(vec![Behavior::Value(7)]);
+    connection.reads.extend([Behavior::Pending; 8]);
+    connection.reads.push(Behavior::Value(9));
+    let started = tokio::time::Instant::now();
+    let report = inspect(&mut connection, true, LIMIT).await;
+    let entries = &report.services[0].characteristics;
+    assert_eq!(entries.len(), 10);
+    assert_eq!(entries[0].value, Some(vec![7]));
+    for entry in &entries[1..9] {
+        assert_eq!(entry.read_status, ReadStatus::Failed);
+        assert_eq!(entry.error.as_ref().unwrap().code, "timeout");
+    }
+    assert_eq!(entries[9].value, Some(vec![9]));
+    assert!(report.inspection_error.is_none());
+    assert_eq!(started.elapsed(), LIMIT * 8);
+    assert!(connection.cleanup_attempted);
+}
+
+#[tokio::test(start_paused = true)]
+async fn discovery_failure_or_timeout_still_attempts_cleanup() {
+    for (discovery, code) in [(Behavior::Fail, "backend"), (Behavior::Pending, "timeout")] {
+        let mut connection = TestConnection::new(vec![]);
+        connection.discovery = discovery;
+        let report = inspect(&mut connection, false, LIMIT).await;
+        assert_eq!(report.inspection_error.unwrap().code, code);
+        assert!(connection.cleanup_attempted);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cleanup_timeout_keeps_successful_results() {
+    let mut connection = TestConnection::new(vec![Behavior::Value(1)]);
+    connection.cleanup = Behavior::Pending;
+    let report = inspect(&mut connection, true, LIMIT).await;
+    assert_eq!(report.services[0].characteristics[0].value, Some(vec![1]));
+    assert_eq!(report.cleanup_error.unwrap().code, "timeout");
+}
+
+/// Yields scripted advertisements, then stays pending like a live scan.
+struct ScriptedScan {
+    items: VecDeque<DiscoveredDevice>,
+    dropped: Arc<AtomicBool>,
+}
+impl Drop for ScriptedScan {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+impl futures_util::Stream for ScriptedScan {
+    type Item = Result<DiscoveredDevice>;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        match self.items.pop_front() {
+            Some(item) => std::task::Poll::Ready(Some(Ok(item))),
+            None => std::task::Poll::Pending,
+        }
+    }
+}
+
+struct UnusedDevice;
+impl Device for UnusedDevice {
+    fn connect(&self) -> Operation<'_, Box<dyn Connection>> {
+        Box::pin(async { Err(Error::new(ErrorKind::Unsupported, "not connectable")) })
+    }
+}
+
+fn advertised(id: &str) -> DiscoveredDevice {
+    DiscoveredDevice {
+        advertisement: Advertisement {
+            id: DeviceId(id.into()),
+            name: None,
+            rssi: None,
+            services: vec![],
+            manufacturer_data: Default::default(),
+            service_data: Default::default(),
+            connectable: true,
+        },
+        device: Box::new(UnusedDevice),
+    }
+}
+
+struct ScriptedAdapter {
+    ids: Vec<&'static str>,
+    dropped: Arc<AtomicBool>,
+}
+impl Adapter for ScriptedAdapter {
+    fn scan<'a>(&'a self, _: &'a ScanFilter) -> Operation<'a, Events<'a, DiscoveredDevice>> {
+        Box::pin(async {
+            let scan = ScriptedScan {
+                items: self.ids.iter().map(|id| advertised(id)).collect(),
+                dropped: self.dropped.clone(),
+            };
+            Ok(Box::pin(scan) as Events<'a, DiscoveredDevice>)
+        })
+    }
+}
+
+fn scripted(ids: Vec<&'static str>) -> (ScriptedAdapter, Arc<AtomicBool>) {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let adapter = ScriptedAdapter {
+        ids,
+        dropped: dropped.clone(),
+    };
+    (adapter, dropped)
+}
+
+#[tokio::test(start_paused = true)]
+async fn scan_deadline_drops_pending_stream() {
+    let (adapter, dropped) = scripted(vec![]);
+    let devices = scan(&adapter, &ScanFilter::default(), Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert!(devices.is_empty());
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+#[tokio::test(start_paused = true)]
+async fn find_device_stops_scanning_on_exact_match() {
+    let (adapter, dropped) = scripted(vec!["target-2", "target", "other"]);
+    let started = tokio::time::Instant::now();
+    let device = find_device(
+        &adapter,
+        &DeviceId("target".into()),
+        Duration::from_secs(300),
+    )
+    .await
+    .unwrap();
+    assert_eq!(device.advertisement.id.0, "target");
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+#[tokio::test(start_paused = true)]
+async fn find_device_reports_not_found_after_discovery_timeout() {
+    let (adapter, dropped) = scripted(vec!["other"]);
+    let error = find_device(&adapter, &DeviceId("target".into()), Duration::from_secs(2))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.kind, ErrorKind::NotFound);
+    assert!(error.context.contains("within 2s"));
+    assert!(dropped.load(Ordering::SeqCst));
+}
+
+fn battery_target() -> Target {
+    Target {
+        service: parse_uuid("180f").unwrap(),
+        characteristic: parse_uuid("2a19").unwrap(),
+    }
+}
+
+#[test]
+fn parses_read_and_watch_options() {
+    let options = run_options(&[
+        "read",
+        "device",
+        "--service",
+        "180f",
+        "--characteristic",
+        "0x2a19",
+        "--timeout",
+        "3s",
+    ]);
+    assert!(matches!(
+        options.command,
+        Command::Read { id, target, session }
+            if id.0 == "device" && target == battery_target()
+                && session.timeout == Duration::from_secs(3)
+    ));
+    let options = run_options(&[
+        "--format",
+        "ndjson",
+        "watch",
+        "device",
+        "--service",
+        "180f",
+        "--characteristic",
+        "2a19",
+        "--duration",
+        "2h",
+    ]);
+    assert_eq!(options.format, Format::Ndjson);
+    assert!(matches!(
+        options.command,
+        Command::Watch { target, duration: Some(d), .. }
+            if target == battery_target() && d == Duration::from_secs(7200)
+    ));
+    let options = run_options(&[
+        "watch",
+        "device",
+        "--service",
+        "180f",
+        "--characteristic",
+        "2a19",
+    ]);
+    assert!(matches!(
+        options.command,
+        Command::Watch { duration: None, .. }
+    ));
+    for topic in ["read", "watch"] {
+        assert!(matches!(
+            parse_args(&["help", topic]),
+            Ok(Parsed::Help(t)) if t.help().contains("Examples:")
+        ));
+    }
+}
+
+struct TypedCharacteristic(Uuid);
+impl Characteristic for TypedCharacteristic {
+    fn uuid(&self) -> Uuid {
+        self.0
+    }
+    fn properties(&self) -> Properties {
+        Properties::default()
+    }
+    fn read(&self) -> Operation<'_, Vec<u8>> {
+        Box::pin(async { Err(Error::new(ErrorKind::Unsupported, "not readable")) })
+    }
+    fn write<'a>(&'a self, _: &'a [u8], _: WriteMode) -> Operation<'a, ()> {
+        Box::pin(async { Err(Error::new(ErrorKind::Unsupported, "not writable")) })
+    }
+    fn subscribe(&self) -> Operation<'_, Events<'_, Vec<u8>>> {
+        Box::pin(async { Err(Error::new(ErrorKind::Unsupported, "no notifications")) })
+    }
+}
+
+fn service(uuid: &str, characteristics: &[&str]) -> Service<'static> {
+    Service {
+        uuid: parse_uuid(uuid).unwrap(),
+        characteristics: characteristics
+            .iter()
+            .map(|c| {
+                Box::new(TypedCharacteristic(parse_uuid(c).unwrap())) as Box<dyn Characteristic>
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn select_requires_a_unique_match() {
+    let kind = |services: &[Service<'_>]| select(services, battery_target()).err().map(|e| e.kind);
+    assert_eq!(
+        kind(&[service("180a", &["2a19"])]),
+        Some(ErrorKind::NotFound)
+    );
+    assert_eq!(
+        kind(&[service("180f", &["2a1a"])]),
+        Some(ErrorKind::NotFound)
+    );
+    assert_eq!(
+        kind(&[service("180f", &["2a19", "2a19"])]),
+        Some(ErrorKind::Ambiguous)
+    );
+    assert_eq!(
+        kind(&[service("180f", &["2a19"]), service("180f", &["2a19"])]),
+        Some(ErrorKind::Ambiguous)
+    );
+    // A repeated service is fine while only one instance has the characteristic.
+    let services = [
+        service("180f", &[]),
+        service("180f", &["2a1a", "2a19"]),
+        service("180a", &["2a19"]),
+    ];
+    assert_eq!(
+        select(&services, battery_target()).unwrap().uuid(),
+        battery_target().characteristic
+    );
+    let error = select(&[service("180f", &["2a19", "2a19"])], battery_target())
+        .err()
+        .unwrap();
+    assert!(
+        error
+            .context
+            .contains("2 characteristics match service 180f")
+    );
+    assert_eq!(ErrorKind::Ambiguous.code(), "ambiguous");
+}
+
+#[tokio::test]
+async fn read_target_rejects_unreadable_characteristics() {
+    struct Fixed;
+    impl Connection for Fixed {
+        fn services(&self) -> Operation<'_, Vec<Service<'_>>> {
+            Box::pin(async { Ok(vec![service("180f", &["2a19"])]) })
+        }
+        fn disconnect(&mut self) -> Operation<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+    let error = read_target(&Fixed, battery_target(), LIMIT)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(error.context.contains("2a19 is not readable"));
+}
+
+#[tokio::test]
+async fn read_renders_text_and_json() {
+    let outcome = execute(
+        Command::Read {
+            id: DeviceId("mock:battery".into()),
+            target: battery_target(),
+            session: SESSION,
+        },
+        &Source::Mock,
+    )
+    .await
+    .unwrap();
+    assert!(outcome.complete());
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Text, "mock", &outcome).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Characteristic  2a19\n"));
+    assert!(text.contains("Value           55\n"));
+
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "mock", &outcome).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["value"], serde_json::json!([85]));
+    assert_eq!(json["service"], "0000180f-0000-1000-8000-00805f9b34fb");
+    assert_eq!(json["complete"], true);
+    assert!(json["cleanup_error"].is_null());
+}
+
+#[tokio::test]
+async fn read_of_missing_characteristic_fails_with_not_found() {
+    let failure = execute(
+        Command::Read {
+            id: DeviceId("mock:battery".into()),
+            target: Target {
+                characteristic: parse_uuid("2a1a").unwrap(),
+                ..battery_target()
+            },
+            session: SESSION,
+        },
+        &Source::Mock,
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(failure.error.kind, ErrorKind::NotFound);
+    assert!(failure.cleanup_error.is_none());
+    let mut out = Vec::new();
+    render::failure(&mut out, "mock", &failure).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["error"]["code"], "not_found");
+    assert!(json["cleanup_error"].is_null());
+}
+
+#[test]
+fn formats_rfc3339_timestamps() {
+    use std::time::UNIX_EPOCH;
+    let at = |millis: u64| render::rfc3339(UNIX_EPOCH + Duration::from_millis(millis));
+    assert_eq!(at(0), "1970-01-01T00:00:00.000Z");
+    assert_eq!(at(951_782_400_000), "2000-02-29T00:00:00.000Z");
+    assert_eq!(at(1_798_761_599_999), "2026-12-31T23:59:59.999Z");
+}
+
+/// Records rendered watch output the way the CLI would print it.
+#[derive(Default)]
+struct Recorded {
+    out: Vec<u8>,
+    status: Vec<u8>,
+}
+
+impl Recorded {
+    fn lines(&self) -> Vec<serde_json::Value> {
+        self.out
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect()
+    }
+}
+
+async fn watch_mock(
+    format: Format,
+    interrupt: impl std::future::Future<Output = ()>,
+) -> (crate::watch::WatchSummary, Recorded) {
+    let mut recorded = Recorded::default();
+    let summary = {
+        let mut sink = |event: crate::watch::WatchEvent<'_>| {
+            render::watch_event(
+                &mut recorded.out,
+                &mut recorded.status,
+                format,
+                "mock",
+                &event,
+            )
+        };
+        crate::watch::watch(
+            &Source::Mock,
+            &DeviceId("mock:battery".into()),
+            battery_target(),
+            SESSION,
+            None,
+            interrupt,
+            &mut sink,
+        )
+        .await
+    };
+    render::watch_end(
+        &mut recorded.out,
+        &mut recorded.status,
+        format,
+        "mock",
+        &summary,
+    )
+    .unwrap();
+    (summary, recorded)
+}
+
+#[tokio::test]
+async fn watch_streams_ndjson_events_until_the_stream_ends() {
+    use crate::watch::EndReason;
+    let (summary, recorded) = watch_mock(Format::Ndjson, std::future::pending()).await;
+    assert_eq!(summary.reason, EndReason::StreamEnded);
+    assert!(summary.succeeded());
+    assert!(summary.cleanup_error.is_none());
+    let lines = recorded.lines();
+    let types: Vec<_> = lines.iter().map(|l| l["type"].as_str().unwrap()).collect();
+    assert_eq!(types, ["start", "notification", "notification", "end"]);
+    assert_eq!(lines[0]["schema_version"], 3);
+    assert_eq!(lines[0]["device"]["id"], "mock:battery");
+    assert_eq!(lines[1]["value"], serde_json::json!([84]));
+    assert_eq!(lines[2]["value"], serde_json::json!([83]));
+    assert!(lines[1]["timestamp"].as_str().unwrap().ends_with('Z'));
+    assert!(lines[1]["elapsed_ms"].is_u64());
+    assert_eq!(lines[3]["reason"], "stream_ended");
+    assert_eq!(lines[3]["notifications"], 2);
+    assert!(lines[3]["error"].is_null());
+}
+
+#[tokio::test]
+async fn watch_text_puts_values_on_stdout_and_status_on_stderr() {
+    let (_, recorded) = watch_mock(Format::Text, std::future::pending()).await;
+    let out = String::from_utf8(recorded.out).unwrap();
+    let values: Vec<_> = out
+        .lines()
+        .map(|l| l.rsplit("  ").next().unwrap())
+        .collect();
+    assert_eq!(values, ["54", "53"]);
+    let status = String::from_utf8(recorded.status).unwrap();
+    assert!(status.starts_with("Watching 180f/2a19 on mock:battery"));
+    assert!(status.ends_with("Stopped (stream_ended) after 2 notifications\n"));
+}
+
+#[tokio::test]
+async fn watch_interrupted_before_subscribing_emits_only_an_end_event() {
+    use crate::watch::EndReason;
+    let (summary, recorded) = watch_mock(Format::Ndjson, std::future::ready(())).await;
+    assert_eq!(summary.reason, EndReason::Interrupted);
+    assert!(summary.succeeded());
+    let lines = recorded.lines();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["reason"], "interrupted");
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_stops_on_duration_interrupt_or_error() {
+    use crate::watch::{EndReason, stream_notifications};
+    use futures_util::{StreamExt, stream};
+    let mut events = Vec::new();
+    let mut sink = |event: crate::watch::WatchEvent<'_>| {
+        if let crate::watch::WatchEvent::Notification { value, elapsed, .. } = event {
+            events.push((value.to_vec(), elapsed));
+        }
+        Ok(())
+    };
+
+    let mut live: Events<'_, Vec<u8>> =
+        Box::pin(stream::iter([Ok(vec![1])]).chain(stream::pending()));
+    let interrupt = std::pin::pin!(std::future::pending::<()>());
+    let summary = stream_notifications(
+        &mut live,
+        Some(Duration::from_secs(30)),
+        interrupt,
+        &mut sink,
+    )
+    .await;
+    assert_eq!(summary.reason, EndReason::Duration);
+    assert_eq!(summary.notifications, 1);
+
+    let mut live: Events<'_, Vec<u8>> = Box::pin(stream::pending());
+    let interrupt = std::pin::pin!(tokio::time::sleep(Duration::from_secs(5)));
+    let summary = stream_notifications(&mut live, None, interrupt, &mut sink).await;
+    assert_eq!(summary.reason, EndReason::Interrupted);
+
+    let mut failing: Events<'_, Vec<u8>> = Box::pin(stream::iter([
+        Ok(vec![2]),
+        Err(Error::new(ErrorKind::Disconnected, "link lost")),
+    ]));
+    let interrupt = std::pin::pin!(std::future::pending::<()>());
+    let summary = stream_notifications(&mut failing, None, interrupt, &mut sink).await;
+    assert_eq!(summary.reason, EndReason::Failed);
+    assert_eq!(summary.error.unwrap().kind, ErrorKind::Disconnected);
+    assert!(!summary.output_error.is_some());
+
+    assert_eq!(
+        events,
+        [(vec![1], Duration::ZERO), (vec![2], Duration::ZERO)]
+    );
+}
+
+#[tokio::test]
+async fn closed_output_stops_watching() {
+    use crate::watch::{EndReason, stream_notifications};
+    use futures_util::{StreamExt, stream};
+    let mut sink = |_: crate::watch::WatchEvent<'_>| -> std::io::Result<()> {
+        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    };
+    let mut live: Events<'_, Vec<u8>> =
+        Box::pin(stream::iter([Ok(vec![1])]).chain(stream::pending()));
+    let interrupt = std::pin::pin!(std::future::pending::<()>());
+    let summary = stream_notifications(&mut live, None, interrupt, &mut sink).await;
+    assert_eq!(summary.reason, EndReason::Failed);
+    assert!(summary.output_error.is_some());
+    assert!(!summary.succeeded());
+}
+
+fn scratch_target() -> Target {
+    Target {
+        service: bluevia_mock::DEMO_SCRATCH_SERVICE,
+        characteristic: bluevia_mock::DEMO_SCRATCH_CHARACTERISTIC,
+    }
+}
+
+#[test]
+fn parses_write_options() {
+    let options = run_options(&[
+        "write",
+        "device",
+        "--service",
+        "180f",
+        "--characteristic",
+        "2a19",
+        "--hex",
+        "01 02 ff",
+        "--mode",
+        "without-response",
+    ]);
+    assert!(matches!(
+        options.command,
+        Command::Write { target, value, mode: WriteMode::WithoutResponse, .. }
+            if target == battery_target() && value == [1, 2, 0xff]
+    ));
+    let base = [
+        "write",
+        "device",
+        "--service",
+        "180f",
+        "--characteristic",
+        "2a19",
+    ];
+    let with = |extra: &[&'static str]| [&base[..], extra].concat();
+    for args in [
+        with(&["--hex", "01"]),
+        with(&["--mode", "with-response"]),
+        with(&["--hex", "01", "--mode", "fast"]),
+        with(&["--hex", "", "--mode", "with-response"]),
+        with(&["--hex", "1", "--mode", "with-response"]),
+        with(&["--hex", "zz", "--mode", "with-response"]),
+        with(&["--hex", "01", "--hex", "02", "--mode", "with-response"]),
+        with(&[
+            "--hex",
+            "01",
+            "--mode",
+            "with-response",
+            "--format",
+            "ndjson",
+        ]),
+        with(&["--hex", "01", "--mode", "with-response", "--duration", "1s"]),
+        vec![
+            "read",
+            "device",
+            "--service",
+            "180f",
+            "--characteristic",
+            "2a19",
+            "--hex",
+            "01",
+        ],
+    ] {
+        assert!(parse_args(&args).is_err(), "accepted {args:?}");
+    }
+    assert!(matches!(
+        parse_args(&["help", "write"]),
+        Ok(Parsed::Help(t)) if t.help().contains("never retried")
+    ));
+}
+
+#[test]
+fn parses_hex_values() {
+    assert_eq!(parse_hex("01 02 ff").unwrap(), [1, 2, 0xff]);
+    assert_eq!(parse_hex("0102FF").unwrap(), [1, 2, 0xff]);
+    assert_eq!(parse_hex("01:02:ff").unwrap(), [1, 2, 0xff]);
+    assert_eq!(parse_hex("0x0102 0xff").unwrap(), [1, 2, 0xff]);
+    assert_eq!(parse_hex("  00  ").unwrap(), [0]);
+    assert!(parse_hex("0x").is_err());
+    assert!(parse_hex("012").is_err());
+    assert!(parse_hex("0g").is_err());
+    assert!(parse_hex(&"00".repeat(MAX_WRITE_BYTES)).is_ok());
+    let error = parse_hex(&"00".repeat(MAX_WRITE_BYTES + 1)).unwrap_err();
+    assert!(error.contains("513 bytes"));
+}
+
+async fn mock_write(target: Target, mode: WriteMode) -> std::result::Result<Outcome, Failure> {
+    execute(
+        Command::Write {
+            id: DeviceId("mock:battery".into()),
+            target,
+            session: SESSION,
+            value: vec![1, 2, 0xff],
+            mode,
+        },
+        &Source::Mock,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn write_renders_text_and_json() {
+    let outcome = mock_write(scratch_target(), WriteMode::WithResponse)
+        .await
+        .unwrap();
+    assert!(outcome.complete());
+    let (mut out, mut status) = (Vec::new(), Vec::new());
+    render::outcome(&mut out, &mut status, Format::Text, "mock", &outcome).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Mode            with-response\n"));
+    assert!(text.contains("Wrote           3 bytes: 01 02 ff\n"));
+    assert!(String::from_utf8(status).unwrap().contains("acknowledged"));
+
+    let outcome = mock_write(scratch_target(), WriteMode::WithoutResponse)
+        .await
+        .unwrap();
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "mock", &outcome).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["mode"], "without_response");
+    assert_eq!(json["acknowledged"], false);
+    assert_eq!(json["value"], serde_json::json!([1, 2, 255]));
+    assert_eq!(json["complete"], true);
+}
+
+#[tokio::test]
+async fn write_requires_the_requested_mode() {
+    let failure = mock_write(battery_target(), WriteMode::WithResponse)
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(failure.error.kind, ErrorKind::Unsupported);
+    assert!(
+        failure
+            .error
+            .context
+            .contains("2a19 does not support write with-response")
+    );
+    assert!(failure.cleanup_error.is_none());
+}
+
+#[derive(Default)]
+struct WriteProbe {
+    attempts: std::sync::atomic::AtomicUsize,
+    hang: bool,
+}
+impl Characteristic for &'static WriteProbe {
+    fn uuid(&self) -> Uuid {
+        battery_target().characteristic
+    }
+    fn properties(&self) -> Properties {
+        Properties {
+            write: true,
+            ..Properties::default()
+        }
+    }
+    fn read(&self) -> Operation<'_, Vec<u8>> {
+        Box::pin(async { Err(Error::new(ErrorKind::Unsupported, "not readable")) })
+    }
+    fn write<'a>(&'a self, _: &'a [u8], _: WriteMode) -> Operation<'a, ()> {
+        Box::pin(async move {
+            self.attempts.fetch_add(1, Ordering::SeqCst);
+            if self.hang {
+                std::future::pending::<()>().await;
+            }
+            Err(Error::new(ErrorKind::Backend, "injected write failure"))
+        })
+    }
+    fn subscribe(&self) -> Operation<'_, Events<'_, Vec<u8>>> {
+        Box::pin(async { Err(Error::new(ErrorKind::Unsupported, "no notifications")) })
+    }
+}
+
+struct ProbeConnection(&'static WriteProbe);
+impl Connection for ProbeConnection {
+    fn services(&self) -> Operation<'_, Vec<Service<'_>>> {
+        Box::pin(async move {
+            Ok(vec![Service {
+                uuid: battery_target().service,
+                characteristics: vec![Box::new(self.0) as Box<dyn Characteristic>],
+            }])
+        })
+    }
+    fn disconnect(&mut self) -> Operation<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn write_is_attempted_once_and_timeouts_are_flagged_as_unknown() {
+    for (hang, kind) in [(false, ErrorKind::Backend), (true, ErrorKind::Timeout)] {
+        let probe: &'static WriteProbe = Box::leak(Box::new(WriteProbe {
+            hang,
+            ..WriteProbe::default()
+        }));
+        let error = write_target(
+            &ProbeConnection(probe),
+            battery_target(),
+            &[1],
+            WriteMode::WithResponse,
+            LIMIT,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(error.kind, kind);
+        assert_eq!(probe.attempts.load(Ordering::SeqCst), 1);
+        if hang {
+            assert!(
+                error
+                    .context
+                    .contains("whether the device applied it is unknown")
+            );
+        }
+    }
+}
+
+/// A per-test directory under the system temp dir, removed on drop.
+struct TempDir(std::path::PathBuf);
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("bluevia-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn file(&self, name: &str, contents: &[u8]) -> std::path::PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn mock_inspect_json() -> Vec<u8> {
+    let outcome = execute(
+        Command::Inspect {
+            id: DeviceId("mock:battery".into()),
+            session: SESSION,
+            read_all: true,
+        },
+        &Source::Mock,
+    )
+    .await
+    .unwrap();
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "mock", &outcome).unwrap();
+    out
+}
+
+async fn replay_read(source: &Source, target: Target) -> std::result::Result<Outcome, Failure> {
+    execute(
+        Command::Read {
+            id: DeviceId("mock:battery".into()),
+            target,
+            session: SESSION,
+        },
+        source,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn replays_an_inspect_report() {
+    let dir = TempDir::new("inspect");
+    let source = Source::Replay(vec![dir.file("device.json", &mock_inspect_json().await)]);
+    assert_eq!(crate::commands::backend_name(&source), "replay");
+
+    let outcome = replay_read(&source, battery_target()).await.unwrap();
+    assert!(matches!(outcome, Outcome::Read { value, .. } if value == [85]));
+    let outcome = replay_read(&source, scratch_target()).await.unwrap();
+    assert!(matches!(outcome, Outcome::Read { value, .. } if value == [0]));
+
+    let outcome = execute(
+        Command::Scan {
+            filter: ScanFilter::default(),
+            name: None,
+            duration: Duration::from_millis(10),
+            timeout: LIMIT,
+        },
+        &source,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(outcome, Outcome::Scan { devices } if devices.len() == 1
+            && devices[0].name.as_deref() == Some("Bluevia demo sensor"))
+    );
+}
+
+#[tokio::test]
+async fn replays_a_watch_capture_and_merges_it_with_a_read_result() {
+    let (_, recorded) = watch_mock(Format::Ndjson, std::future::pending()).await;
+    let read = replay_read(&Source::Mock, battery_target()).await.unwrap();
+    let mut read_json = Vec::new();
+    render::outcome(&mut read_json, &mut Vec::new(), Format::Json, "mock", &read).unwrap();
+    let dir = TempDir::new("watch");
+    let source = Source::Replay(vec![
+        dir.file("battery.ndjson", &recorded.out),
+        dir.file("battery.json", &read_json),
+    ]);
+
+    let outcome = replay_read(&source, battery_target()).await.unwrap();
+    assert!(matches!(outcome, Outcome::Read { value, .. } if value == [85]));
+
+    let mut values = Vec::new();
+    let mut sink = |event: crate::watch::WatchEvent<'_>| {
+        if let crate::watch::WatchEvent::Notification { value, .. } = event {
+            values.push(value.to_vec());
+        }
+        Ok(())
+    };
+    let summary = crate::watch::watch(
+        &source,
+        &DeviceId("mock:battery".into()),
+        battery_target(),
+        SESSION,
+        None,
+        std::future::pending(),
+        &mut sink,
+    )
+    .await;
+    // The recording ended with stream_ended, so the replay ends the same way.
+    assert_eq!(summary.reason, crate::watch::EndReason::StreamEnded);
+    assert_eq!(values, [vec![84], vec![83]]);
+    // The capture holds no value for characteristics it did not read.
+    let failure = replay_read(&source, scratch_target()).await.err().unwrap();
+    assert_eq!(failure.error.kind, ErrorKind::NotFound);
+}
+
+const CAPTURE_START: &str = r#"{"type":"start","schema_version":3,"backend":"bluest","device":{"id":"dev","name":null,"rssi":null,"services":[],"manufacturer_data":{},"service_data":{},"connectable":true},"service":"0000180f-0000-1000-8000-00805f9b34fb","characteristic":"00002a19-0000-1000-8000-00805f9b34fb","properties":{"read":false,"write":false,"write_without_response":false,"notify":true,"indicate":false}}"#;
+
+fn capture(lines: &[&str]) -> String {
+    let mut text = format!("{CAPTURE_START}\n");
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
+}
+
+fn single_source(text: &str) -> bluevia_mock::NotificationSource {
+    let mut recording = crate::replay::Recording::default();
+    crate::replay::parse_into(&mut recording, text).unwrap();
+    let devices = recording.into_devices().unwrap();
+    let characteristic = &devices[0].services[0].characteristics[0];
+    characteristic.notification_source.clone().unwrap()
+}
+
+#[tokio::test(start_paused = true)]
+async fn replay_keeps_recorded_timing_and_stays_open_after_an_interrupted_capture() {
+    use crate::watch::{EndReason, stream_notifications};
+    let source = single_source(&capture(&[
+        r#"{"type":"notification","timestamp":"x","elapsed_ms":0,"value":[1]}"#,
+        r#"{"type":"notification","timestamp":"x","elapsed_ms":1500,"value":[2]}"#,
+        r#"{"type":"notification","timestamp":"x","elapsed_ms":4000,"value":[3]}"#,
+        r#"{"type":"end","reason":"interrupted","notifications":3,"error":null,"cleanup_error":null}"#,
+    ]));
+    let mut seen = Vec::new();
+    let mut sink = |event: crate::watch::WatchEvent<'_>| {
+        if let crate::watch::WatchEvent::Notification { value, elapsed, .. } = event {
+            seen.push((value[0], elapsed.as_millis()));
+        }
+        Ok(())
+    };
+    let mut stream = source();
+    let interrupt = std::pin::pin!(std::future::pending::<()>());
+    let summary = stream_notifications(
+        &mut stream,
+        Some(Duration::from_secs(10)),
+        interrupt,
+        &mut sink,
+    )
+    .await;
+    assert_eq!(seen, [(1, 0), (2, 1500), (3, 4000)]);
+    assert_eq!(summary.reason, EndReason::Duration);
+}
+
+#[tokio::test(start_paused = true)]
+async fn replay_reproduces_a_recorded_stream_failure() {
+    let source = single_source(&capture(&[
+        r#"{"type":"notification","timestamp":"x","elapsed_ms":5,"value":[1]}"#,
+        r#"{"type":"end","reason":"failed","notifications":1,"error":{"code":"disconnected","message":"Disconnected: link lost"},"cleanup_error":null}"#,
+    ]));
+    use futures_util::StreamExt;
+    let mut stream = source();
+    assert_eq!(stream.next().await.unwrap().unwrap(), [1]);
+    let error = stream.next().await.unwrap().unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Disconnected);
+    assert!(error.context.contains("replayed from capture"));
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
+async fn replay_rejects_inputs_it_cannot_represent() {
+    let inspect = String::from_utf8(mock_inspect_json().await).unwrap();
+    let write = mock_write(scratch_target(), WriteMode::WithResponse)
+        .await
+        .unwrap();
+    let mut write_json = Vec::new();
+    render::outcome(
+        &mut write_json,
+        &mut Vec::new(),
+        Format::Json,
+        "mock",
+        &write,
+    )
+    .unwrap();
+    let cases: [(&[String], &str); 8] = [
+        (
+            &[r#"{"schema_version":3,"backend":"mock","devices":[]}"#.into()],
+            "scan output has no GATT data",
+        ),
+        (&[String::from_utf8(write_json).unwrap()], "write results"),
+        (
+            &[
+                r#"{"schema_version":3,"backend":"mock","error":{"code":"timeout","message":"x"}}"#
+                    .into(),
+            ],
+            "failure report",
+        ),
+        (
+            &[inspect.replace("\"schema_version\": 3", "\"schema_version\": 2")],
+            "schema_version 2",
+        ),
+        (
+            &[r#"{"type":"notification","timestamp":"x","elapsed_ms":0,"value":[1]}"#.into()],
+            "line 1: notification before a start event",
+        ),
+        (&[capture(&["not json"])], "line 2: not JSON"),
+        (
+            &[inspect.clone(), inspect.clone()],
+            "more than one inspect report",
+        ),
+        (&[capture(&[]), capture(&[])], "more than one watch capture"),
+    ];
+    for (files, expected) in cases {
+        let mut recording = crate::replay::Recording::default();
+        let result = files
+            .iter()
+            .try_for_each(|text| crate::replay::parse_into(&mut recording, text))
+            .and_then(|()| recording.into_devices().map(drop));
+        let error = result
+            .err()
+            .unwrap_or_else(|| panic!("accepted: {expected}"));
+        assert!(
+            error.context.contains(expected),
+            "{expected}: {}",
+            error.context
+        );
+    }
+
+    let dir = TempDir::new("missing");
+    let missing = Source::Replay(vec![dir.0.join("nope.json")]);
+    let failure = replay_read(&missing, battery_target()).await.err().unwrap();
+    assert_eq!(failure.error.kind, ErrorKind::InvalidInput);
+    assert!(failure.error.context.contains("cannot read replay file"));
+}
+
+#[test]
+fn replay_flag_rules() {
+    let options = run_options(&["--replay", "a.json", "--replay", "b.ndjson", "scan"]);
+    assert_eq!(
+        options.source,
+        Source::Replay(vec!["a.json".into(), "b.ndjson".into()])
+    );
+    assert!(parse_args(&["--mock", "--replay", "a.json", "scan"]).is_err());
+    assert!(parse_args(&["--replay"]).is_err());
+    let error = parse_args(&[
+        "--replay",
+        "a.json",
+        "write",
+        "device",
+        "--service",
+        "180f",
+        "--characteristic",
+        "2a19",
+        "--hex",
+        "01",
+        "--mode",
+        "with-response",
+    ])
+    .unwrap_err();
+    assert!(error.message.contains("write is unavailable with --replay"));
+}

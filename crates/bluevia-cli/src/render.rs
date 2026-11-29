@@ -1,0 +1,448 @@
+//! Output rendering. Data goes to `out`; text-mode status lines go to `status`.
+
+use crate::args::{BLUETOOTH_BASE, Format, Target, UsageError};
+use crate::commands::{
+    CharacteristicReport, ErrorReport, Failure, InspectionReport, Outcome, ReadStatus, mode_name,
+};
+use crate::watch::{WatchEvent, WatchSummary};
+use bluevia_core::{Advertisement, Properties, Uuid, WriteMode};
+use serde_json::json;
+use std::io::{self, Write};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const SCHEMA_VERSION: u32 = 3;
+
+pub fn outcome(
+    out: &mut impl Write,
+    status: &mut impl Write,
+    format: Format,
+    backend: &str,
+    outcome: &Outcome,
+) -> io::Result<()> {
+    if format == Format::Text {
+        return match outcome {
+            Outcome::Scan { devices } => scan_text(out, status, backend, devices),
+            Outcome::Inspect { device, report } => inspect_text(out, backend, device, report),
+            Outcome::Read {
+                device,
+                target,
+                properties,
+                value,
+                cleanup_error,
+            } => {
+                writeln!(out, "Device          {}", device.id.0)?;
+                writeln!(out, "Service         {}", short_uuid(target.service))?;
+                writeln!(out, "Characteristic  {}", short_uuid(target.characteristic))?;
+                writeln!(out, "Properties      {}", properties_text(*properties))?;
+                writeln!(out, "Value           {}", hex(value))?;
+                if let Some(error) = cleanup_error {
+                    writeln!(out, "\nDisconnect error: {}", error.message)?;
+                }
+                Ok(())
+            }
+            Outcome::Write {
+                device,
+                target,
+                mode,
+                value,
+                cleanup_error,
+            } => {
+                let plural = if value.len() == 1 { "" } else { "s" };
+                writeln!(out, "Device          {}", device.id.0)?;
+                writeln!(out, "Service         {}", short_uuid(target.service))?;
+                writeln!(out, "Characteristic  {}", short_uuid(target.characteristic))?;
+                writeln!(out, "Mode            {}", mode_name(*mode))?;
+                writeln!(
+                    out,
+                    "Wrote           {} byte{plural}: {}",
+                    value.len(),
+                    hex(value)
+                )?;
+                if let Some(error) = cleanup_error {
+                    writeln!(out, "\nDisconnect error: {}", error.message)?;
+                }
+                let note = match mode {
+                    WriteMode::WithResponse => {
+                        "acknowledged at the GATT level; read back or watch to confirm the effect"
+                    }
+                    WriteMode::WithoutResponse => {
+                        "sent without response; the device does not acknowledge delivery"
+                    }
+                };
+                writeln!(status, "Note: {note}")
+            }
+        };
+    }
+    let value = match outcome {
+        Outcome::Scan { devices } => {
+            json!({ "schema_version": SCHEMA_VERSION, "backend": backend, "devices": devices })
+        }
+        Outcome::Inspect { device, report } => json!({
+            "schema_version": SCHEMA_VERSION,
+            "backend": backend,
+            "device": device,
+            "complete": report.complete(),
+            "services": report.services,
+            "inspection_error": report.inspection_error,
+            "cleanup_error": report.cleanup_error,
+        }),
+        Outcome::Read {
+            device,
+            target,
+            properties,
+            value,
+            cleanup_error,
+        } => json!({
+            "schema_version": SCHEMA_VERSION,
+            "backend": backend,
+            "device": device,
+            "complete": cleanup_error.is_none(),
+            "service": target.service,
+            "characteristic": target.characteristic,
+            "properties": properties,
+            "value": value,
+            "cleanup_error": cleanup_error,
+        }),
+        Outcome::Write {
+            device,
+            target,
+            mode,
+            value,
+            cleanup_error,
+        } => json!({
+            "schema_version": SCHEMA_VERSION,
+            "backend": backend,
+            "device": device,
+            "complete": cleanup_error.is_none(),
+            "service": target.service,
+            "characteristic": target.characteristic,
+            "mode": mode_name(*mode).replace('-', "_"),
+            "acknowledged": *mode == WriteMode::WithResponse,
+            "value": value,
+            "cleanup_error": cleanup_error,
+        }),
+    };
+    write_json(out, &value)
+}
+
+/// Readable failure lines for stderr.
+pub fn failure_text(status: &mut impl Write, failure: &Failure) -> io::Result<()> {
+    writeln!(status, "bluevia: {}", failure.error)?;
+    if let Some(cleanup) = &failure.cleanup_error {
+        writeln!(status, "bluevia: disconnect also failed: {cleanup}")?;
+    }
+    Ok(())
+}
+
+/// Machine-readable failure. The readable message is written to stderr separately.
+pub fn failure(out: &mut impl Write, backend: &str, failure: &Failure) -> io::Result<()> {
+    write_json(
+        out,
+        &json!({
+            "schema_version": SCHEMA_VERSION,
+            "backend": backend,
+            "error": ErrorReport::from(&failure.error),
+            "cleanup_error": failure.cleanup_error.as_ref().map(ErrorReport::from),
+        }),
+    )
+}
+
+pub fn usage_failure(out: &mut impl Write, format: Format, error: &UsageError) -> io::Result<()> {
+    let error = json!({ "code": "usage", "message": error.message });
+    match format {
+        Format::Ndjson => write_line(
+            out,
+            &json!({
+                "type": "end",
+                "schema_version": SCHEMA_VERSION,
+                "backend": null,
+                "reason": "failed",
+                "notifications": 0,
+                "error": error,
+                "cleanup_error": null,
+            }),
+        ),
+        _ => write_json(
+            out,
+            &json!({ "schema_version": SCHEMA_VERSION, "backend": null, "error": error }),
+        ),
+    }
+}
+
+pub fn watch_event(
+    out: &mut impl Write,
+    status: &mut impl Write,
+    format: Format,
+    backend: &str,
+    event: &WatchEvent<'_>,
+) -> io::Result<()> {
+    match (format, event) {
+        (
+            Format::Ndjson,
+            WatchEvent::Start {
+                device,
+                target,
+                properties,
+            },
+        ) => write_line(
+            out,
+            &json!({
+                "type": "start",
+                "schema_version": SCHEMA_VERSION,
+                "backend": backend,
+                "device": device,
+                "service": target.service,
+                "characteristic": target.characteristic,
+                "properties": properties,
+            }),
+        ),
+        (
+            Format::Ndjson,
+            WatchEvent::Notification {
+                timestamp,
+                elapsed,
+                value,
+            },
+        ) => write_line(
+            out,
+            &json!({
+                "type": "notification",
+                "timestamp": rfc3339(*timestamp),
+                "elapsed_ms": elapsed.as_millis() as u64,
+                "value": value,
+            }),
+        ),
+        (_, WatchEvent::Start { device, target, .. }) => writeln!(
+            status,
+            "Watching {} on {}; press Ctrl-C to stop",
+            target_text(*target),
+            device.id.0
+        ),
+        (
+            _,
+            WatchEvent::Notification {
+                timestamp,
+                elapsed,
+                value,
+            },
+        ) => {
+            writeln!(
+                out,
+                "{}  +{:.3}s  {}",
+                rfc3339(*timestamp),
+                elapsed.as_secs_f64(),
+                hex(value)
+            )?;
+            out.flush()
+        }
+    }
+}
+
+pub fn watch_end(
+    out: &mut impl Write,
+    status: &mut impl Write,
+    format: Format,
+    backend: &str,
+    summary: &WatchSummary,
+) -> io::Result<()> {
+    if let Some(error) = &summary.error {
+        writeln!(status, "bluevia: {error}")?;
+    }
+    if let Some(error) = &summary.output_error {
+        writeln!(status, "bluevia: writing output failed: {error}")?;
+    }
+    if let Some(error) = &summary.cleanup_error {
+        writeln!(status, "bluevia: disconnect failed: {error}")?;
+    }
+    let plural = if summary.notifications == 1 { "" } else { "s" };
+    writeln!(
+        status,
+        "Stopped ({}) after {} notification{plural}",
+        summary.reason.code(),
+        summary.notifications
+    )?;
+    if format != Format::Ndjson || summary.output_error.is_some() {
+        return Ok(());
+    }
+    write_line(
+        out,
+        &json!({
+            "type": "end",
+            "schema_version": SCHEMA_VERSION,
+            "backend": backend,
+            "reason": summary.reason.code(),
+            "notifications": summary.notifications,
+            "error": summary.error.as_ref().map(ErrorReport::from),
+            "cleanup_error": summary.cleanup_error.as_ref().map(ErrorReport::from),
+        }),
+    )
+}
+
+fn write_json(out: &mut impl Write, value: &serde_json::Value) -> io::Result<()> {
+    serde_json::to_writer_pretty(&mut *out, value)?;
+    writeln!(out)
+}
+
+/// One compact JSON value per line, flushed so consumers see events as they happen.
+fn write_line(out: &mut impl Write, value: &serde_json::Value) -> io::Result<()> {
+    serde_json::to_writer(&mut *out, value)?;
+    writeln!(out)?;
+    out.flush()
+}
+
+fn target_text(target: Target) -> String {
+    format!(
+        "{}/{}",
+        short_uuid(target.service),
+        short_uuid(target.characteristic)
+    )
+}
+
+/// RFC 3339 UTC with millisecond precision, e.g. `2026-11-29T08:15:30.125Z`.
+pub fn rfc3339(time: SystemTime) -> String {
+    let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let seconds = since_epoch.as_secs();
+    let (hour, minute, second) = (seconds / 3600 % 24, seconds / 60 % 60, seconds % 60);
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = (seconds / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z",
+        since_epoch.subsec_millis()
+    )
+}
+
+fn scan_text(
+    out: &mut impl Write,
+    status: &mut impl Write,
+    backend: &str,
+    devices: &[Advertisement],
+) -> io::Result<()> {
+    if !devices.is_empty() {
+        let width = devices
+            .iter()
+            .map(|d| d.id.0.len())
+            .max()
+            .unwrap_or(0)
+            .max("ID".len());
+        writeln!(out, "{:<width$}  {:>4}  {:<4}  NAME", "ID", "RSSI", "CONN")?;
+        for device in devices {
+            let rssi = device.rssi.map_or("-".into(), |rssi| rssi.to_string());
+            let connectable = if device.connectable { "yes" } else { "no" };
+            write!(
+                out,
+                "{:<width$}  {rssi:>4}  {connectable:<4}  {}",
+                device.id.0,
+                device.name.as_deref().unwrap_or("-"),
+            )?;
+            if !device.services.is_empty() {
+                let services: Vec<_> = device.services.iter().map(|u| short_uuid(*u)).collect();
+                write!(out, "  [services: {}]", services.join(", "))?;
+            }
+            writeln!(out)?;
+        }
+    }
+    let plural = if devices.len() == 1 { "" } else { "s" };
+    writeln!(
+        status,
+        "{} device{plural} found (backend: {backend})",
+        devices.len()
+    )
+}
+
+fn inspect_text(
+    out: &mut impl Write,
+    backend: &str,
+    device: &Advertisement,
+    report: &InspectionReport,
+) -> io::Result<()> {
+    writeln!(out, "Device   {}", device.id.0)?;
+    writeln!(out, "Name     {}", device.name.as_deref().unwrap_or("-"))?;
+    writeln!(out, "Backend  {backend}")?;
+    for service in &report.services {
+        writeln!(out, "\nService {}", short_uuid(service.uuid))?;
+        if service.characteristics.is_empty() {
+            writeln!(out, "  (no characteristics)")?;
+        }
+        for characteristic in &service.characteristics {
+            characteristic_text(out, characteristic)?;
+        }
+    }
+    if let Some(error) = &report.inspection_error {
+        writeln!(out, "\nInspection error: {}", error.message)?;
+    }
+    if let Some(error) = &report.cleanup_error {
+        writeln!(out, "\nDisconnect error: {}", error.message)?;
+    }
+    Ok(())
+}
+
+fn characteristic_text(out: &mut impl Write, c: &CharacteristicReport) -> io::Result<()> {
+    write!(
+        out,
+        "  {}  [{}]",
+        short_uuid(c.uuid),
+        properties_text(c.properties)
+    )?;
+    match (&c.read_status, &c.value, &c.error) {
+        (ReadStatus::Success, Some(value), _) => write!(out, "  value: {}", hex(value))?,
+        (ReadStatus::Failed, _, Some(error)) => write!(out, "  read failed: {}", error.message)?,
+        (ReadStatus::NotAttempted, _, _) => write!(out, "  not read")?,
+        _ => (),
+    }
+    writeln!(out)
+}
+
+pub fn properties_text(properties: Properties) -> String {
+    let names = [
+        (properties.read, "read"),
+        (properties.write, "write"),
+        (properties.write_without_response, "write-without-response"),
+        (properties.notify, "notify"),
+        (properties.indicate, "indicate"),
+    ];
+    let set: Vec<_> = names
+        .iter()
+        .filter(|(set, _)| *set)
+        .map(|(_, name)| *name)
+        .collect();
+    if set.is_empty() {
+        "none".into()
+    } else {
+        set.join(", ")
+    }
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return "(empty)".into();
+    }
+    let parts: Vec<_> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    parts.join(" ")
+}
+
+/// Shortens UUIDs built on the Bluetooth Base UUID to their 16- or 32-bit form.
+pub fn short_uuid(uuid: Uuid) -> String {
+    let value = uuid.as_u128();
+    if value & ((1 << 96) - 1) != BLUETOOTH_BASE {
+        return uuid.to_string();
+    }
+    let short = (value >> 96) as u32;
+    if short <= 0xffff {
+        format!("{short:04x}")
+    } else {
+        format!("{short:08x}")
+    }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key><string>dev.bluevia.inspector</string>
+    <key>CFBundleName</key><string>Bluevia Inspector</string>
+    <key>CFBundleVersion</key><string>0.1.0</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Bluevia discovers Bluetooth devices and inspects their GATT services when requested.</string>
+</dict>
+</plist>

@@ -1,0 +1,740 @@
+//! Command-line parsing and help text. No I/O.
+
+use bluevia_core::{DeviceId, ScanFilter, Uuid, WriteMode};
+use std::{path::PathBuf, time::Duration};
+
+const MAX_OPERATION: Duration = Duration::from_secs(300);
+const MAX_WATCH: Duration = Duration::from_secs(24 * 3600);
+const DEFAULT_DISCOVERY: Duration = Duration::from_secs(5);
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+/// ATT's maximum attribute value length.
+pub const MAX_WRITE_BYTES: usize = 512;
+/// Bluetooth Base UUID: 0000xxxx-0000-1000-8000-00805f9b34fb.
+pub const BLUETOOTH_BASE: u128 = 0x0000_0000_0000_1000_8000_0080_5f9b_34fb;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Text,
+    Json,
+    Ndjson,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Topic {
+    General,
+    Scan,
+    Inspect,
+    Read,
+    Watch,
+    Write,
+}
+
+/// A characteristic addressed by type. Matches must be unique on the device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    pub service: Uuid,
+    pub characteristic: Uuid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Session {
+    pub discovery_timeout: Duration,
+    pub timeout: Duration,
+}
+
+#[derive(Debug)]
+pub enum Command {
+    Scan {
+        filter: ScanFilter,
+        name: Option<String>,
+        duration: Duration,
+        timeout: Duration,
+    },
+    Inspect {
+        id: DeviceId,
+        session: Session,
+        read_all: bool,
+    },
+    Read {
+        id: DeviceId,
+        target: Target,
+        session: Session,
+    },
+    Watch {
+        id: DeviceId,
+        target: Target,
+        session: Session,
+        duration: Option<Duration>,
+    },
+    Write {
+        id: DeviceId,
+        target: Target,
+        session: Session,
+        value: Vec<u8>,
+        mode: WriteMode,
+    },
+}
+
+/// Where devices come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Native,
+    Mock,
+    /// Saved bluevia output, applied together; see `crate::replay`.
+    Replay(Vec<PathBuf>),
+}
+
+#[derive(Debug)]
+pub struct Options {
+    pub command: Command,
+    pub source: Source,
+    pub format: Format,
+}
+
+#[derive(Debug)]
+pub enum Parsed {
+    Help(Topic),
+    Run(Options),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct UsageError {
+    pub message: String,
+    pub topic: Topic,
+}
+
+impl Topic {
+    pub fn help_command(self) -> &'static str {
+        match self {
+            Self::General => "bluevia help",
+            Self::Scan => "bluevia help scan",
+            Self::Inspect => "bluevia help inspect",
+            Self::Read => "bluevia help read",
+            Self::Watch => "bluevia help watch",
+            Self::Write => "bluevia help write",
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            Self::General => HELP,
+            Self::Scan => SCAN_HELP,
+            Self::Inspect => INSPECT_HELP,
+            Self::Read => READ_HELP,
+            Self::Watch => WATCH_HELP,
+            Self::Write => WRITE_HELP,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::General => "bluevia",
+            Self::Scan => "scan",
+            Self::Inspect => "inspect",
+            Self::Read => "read",
+            Self::Watch => "watch",
+            Self::Write => "write",
+        }
+    }
+
+    fn from_command(name: &str) -> Option<Self> {
+        match name {
+            "scan" => Some(Self::Scan),
+            "inspect" => Some(Self::Inspect),
+            "read" => Some(Self::Read),
+            "watch" => Some(Self::Watch),
+            "write" => Some(Self::Write),
+            _ => None,
+        }
+    }
+
+    /// Command-specific options this command accepts.
+    fn accepts(self, flag: &str) -> bool {
+        const SESSION: [&str; 2] = ["--discovery-timeout", "--timeout"];
+        match self {
+            Self::Scan => matches!(flag, "--duration" | "--service" | "--name" | "--timeout"),
+            Self::Inspect => SESSION.contains(&flag) || flag == "--read-all",
+            Self::Read => {
+                SESSION.contains(&flag) || matches!(flag, "--service" | "--characteristic")
+            }
+            Self::Watch => {
+                SESSION.contains(&flag)
+                    || matches!(flag, "--service" | "--characteristic" | "--duration")
+            }
+            Self::Write => {
+                SESSION.contains(&flag)
+                    || matches!(flag, "--service" | "--characteristic" | "--hex" | "--mode")
+            }
+            Self::General => false,
+        }
+    }
+
+    fn accepts_format(self, format: Format) -> bool {
+        match self {
+            Self::Watch => format != Format::Json,
+            _ => format != Format::Ndjson,
+        }
+    }
+}
+
+const HELP: &str = "\
+Bluevia BLE inspector
+
+Usage: bluevia [--mock] [--format text|json|ndjson] <command> [options]
+
+Commands:
+  scan       List advertising BLE devices
+  inspect    Connect to one device and list its GATT services
+  read       Read one characteristic
+  watch      Stream notifications from one characteristic
+  write      Write bytes to one characteristic
+  help       Show help for a command
+
+Global options:
+  --mock                      Use synthetic devices; never accesses Bluetooth
+  --replay FILE               Serve devices recorded in saved bluevia output
+                              instead of Bluetooth. May repeat. Accepts
+                              inspect/read --format json and watch --format
+                              ndjson output. write is unavailable.
+  --format text|json|ndjson   Output format (default: text). watch supports
+                              text and ndjson; the others text and json.
+  -h, --help                  Show help
+
+Run 'bluevia help <command>' for command options and examples.
+
+Exit status:
+  0  success
+  1  operation failed
+  2  usage error
+  3  partial result: data was printed, but a read, service discovery or
+     disconnect failed
+
+With --format json, failures print {\"schema_version\", \"backend\", \"error\":
+{\"code\", \"message\"}} on stdout. A readable message always goes to stderr.
+";
+
+const SCAN_HELP: &str = "\
+Usage: bluevia scan [--duration D] [--service UUID]... [--name TEXT] [--timeout D]
+
+Listen for advertisements for the whole duration and print each device once.
+The last advertisement seen for a device wins.
+
+Options:
+  --duration D     How long to scan (default 5s, max 5m)
+  --service UUID   Only devices advertising this service. May repeat; any
+                   listed service matches. Accepts shorthand such as 180f.
+  --name TEXT      Only devices whose name contains TEXT, ignoring case.
+                   Filters output only; it never selects a device.
+  --timeout D      Deadline for opening the Bluetooth adapter (default 10s)
+
+Durations need a unit: 500ms, 5s, 1m.
+
+Examples:
+  bluevia scan
+  bluevia scan --duration 10s --name UGREEN
+  bluevia scan --service 180f --format json
+";
+
+const INSPECT_HELP: &str = "\
+Usage: bluevia inspect DEVICE_ID [--discovery-timeout D] [--timeout D] [--read-all]
+
+Scan until DEVICE_ID advertises, connect, list GATT services and
+characteristics, then disconnect. DEVICE_ID must match a 'bluevia scan' ID
+exactly; scanning stops as soon as it is seen.
+
+Options:
+  --discovery-timeout D  How long to wait for the device to advertise
+                         (default 5s, max 5m)
+  --timeout D            Deadline for each Bluetooth operation on its own:
+                         opening the adapter, connecting, service discovery,
+                         each read and disconnect (default 10s, max 5m)
+  --read-all             Read every readable characteristic
+
+A failed read does not stop the others. When a read, service discovery or
+disconnect fails, the collected data is still printed and the exit status is 3.
+
+Durations need a unit: 500ms, 5s, 1m.
+
+Examples:
+  bluevia inspect '<device-id>'
+  bluevia inspect '<device-id>' --read-all --timeout 20s
+  bluevia --format json inspect '<device-id>' --read-all > captures/device.json
+";
+
+const READ_HELP: &str = "\
+Usage: bluevia read DEVICE_ID --service UUID --characteristic UUID
+                    [--discovery-timeout D] [--timeout D]
+
+Connect, read one characteristic, then disconnect.
+
+Options:
+  --service UUID         Service containing the characteristic (required)
+  --characteristic UUID  Characteristic to read (required)
+  --discovery-timeout D  How long to wait for the device to advertise
+                         (default 5s, max 5m)
+  --timeout D            Deadline for each Bluetooth operation on its own
+                         (default 10s, max 5m)
+
+UUIDs accept 16/32-bit shorthand such as 180f. UUIDs name types, not
+instances: if the pair matches more than one characteristic on the device,
+the command fails with an 'ambiguous' error instead of picking one. If the
+value was read but disconnect failed, the exit status is 3.
+
+Examples:
+  bluevia read '<device-id>' --service 180f --characteristic 2a19
+  bluevia --format json read '<device-id>' --service 180f --characteristic 2a19
+";
+
+const WATCH_HELP: &str = "\
+Usage: bluevia watch DEVICE_ID --service UUID --characteristic UUID
+                     [--duration D] [--discovery-timeout D] [--timeout D]
+
+Subscribe to notifications or indications from one characteristic and print
+each value as it arrives. Stops on Ctrl-C, when --duration runs out, or when
+the device ends the stream; then unsubscribes and disconnects before exiting.
+
+Options:
+  --service UUID         Service containing the characteristic (required)
+  --characteristic UUID  Characteristic to watch (required)
+  --duration D           Stop after this long, counted from subscribing
+                         (default: until Ctrl-C, max 24h)
+  --discovery-timeout D  How long to wait for the device to advertise
+                         (default 5s, max 5m)
+  --timeout D            Deadline for connecting, discovery, subscribing and
+                         disconnect, each on its own (default 10s, max 5m)
+
+Values go to stdout; status messages go to stderr. With --format ndjson each
+line is one JSON event: a 'start' event, one 'notification' event per value
+(with an RFC 3339 UTC timestamp and milliseconds since subscribing), and a
+final 'end' event with the reason: interrupted, duration, stream_ended,
+or failed. Ctrl-C, an elapsed --duration and a stream the device ends cleanly
+exit 0; a disconnect failure afterwards exits 3.
+
+Durations need a unit: 500ms, 5s, 1m, 2h.
+
+Examples:
+  bluevia watch '<device-id>' --service 180f --characteristic 2a19
+  bluevia --format ndjson watch '<device-id>' --service 180f \\
+      --characteristic 2a19 --duration 10m > captures/battery.ndjson
+";
+
+const WRITE_HELP: &str = "\
+Usage: bluevia write DEVICE_ID --service UUID --characteristic UUID
+                     --hex BYTES --mode with-response|without-response
+                     [--discovery-timeout D] [--timeout D]
+
+Connect, write one value to one characteristic, then disconnect. The write is
+sent exactly once and never retried.
+
+Options:
+  --service UUID         Service containing the characteristic (required)
+  --characteristic UUID  Characteristic to write (required)
+  --hex BYTES            Value as hex, 1 to 512 bytes: '01 02 ff', '0102ff',
+                         '01:02:ff' or '0x0102ff' (required)
+  --mode MODE            with-response: the device acknowledges receipt.
+                         without-response: no acknowledgement at all.
+                         Required; the characteristic must support it.
+  --discovery-timeout D  How long to wait for the device to advertise
+                         (default 5s, max 5m)
+  --timeout D            Deadline for each Bluetooth operation on its own
+                         (default 10s, max 5m)
+
+A successful write only means the bytes were accepted at the GATT level
+(with-response) or handed to the Bluetooth stack (without-response). It does
+not confirm that the device acted on them; read the value back or watch for a
+reply to verify. If a write times out, whether the device applied it is
+unknown. If the write succeeded but disconnect failed, the exit status is 3.
+
+Examples:
+  bluevia write '<device-id>' --service <uuid> --characteristic <uuid> \\
+      --hex '01 02 ff' --mode with-response
+  bluevia --format json write '<device-id>' --service <uuid> \\
+      --characteristic <uuid> --hex 00 --mode without-response
+";
+
+#[derive(Default)]
+struct Raw {
+    mock: bool,
+    replay: Vec<PathBuf>,
+    help: bool,
+    format: Option<Format>,
+    duration: Option<Duration>,
+    discovery_timeout: Option<Duration>,
+    timeout: Option<Duration>,
+    read_all: bool,
+    services: Vec<Uuid>,
+    characteristic: Option<Uuid>,
+    hex: Option<Vec<u8>>,
+    mode: Option<WriteMode>,
+    name: Option<String>,
+    flags: Vec<&'static str>,
+    positional: Vec<String>,
+}
+
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageError> {
+    let mut raw = Raw::default();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let flag: &'static str = match arg.as_str() {
+            "-h" | "--help" => {
+                raw.help = true;
+                continue;
+            }
+            "--mock" => {
+                raw.mock = true;
+                continue;
+            }
+            "--replay" => {
+                let path = args
+                    .next()
+                    .filter(|path| !path.is_empty())
+                    .ok_or_else(|| general("--replay requires a file path"))?;
+                raw.replay.push(PathBuf::from(path));
+                continue;
+            }
+            "--format" => {
+                let format = match args.next().as_deref() {
+                    Some("text") => Format::Text,
+                    Some("json") => Format::Json,
+                    Some("ndjson") => Format::Ndjson,
+                    _ => return Err(general("--format requires text, json or ndjson")),
+                };
+                set_once("--format", &mut raw.format, format)?;
+                continue;
+            }
+            "--duration" => {
+                let value = parse_duration("--duration", args.next())?;
+                set_once("--duration", &mut raw.duration, value)?;
+                "--duration"
+            }
+            "--discovery-timeout" => {
+                let value = parse_duration("--discovery-timeout", args.next())?;
+                set_once("--discovery-timeout", &mut raw.discovery_timeout, value)?;
+                "--discovery-timeout"
+            }
+            "--timeout" => {
+                let value = parse_duration("--timeout", args.next())?;
+                set_once("--timeout", &mut raw.timeout, value)?;
+                "--timeout"
+            }
+            "--read-all" => {
+                raw.read_all = true;
+                "--read-all"
+            }
+            "--service" => {
+                raw.services.push(uuid_value("--service", args.next())?);
+                "--service"
+            }
+            "--characteristic" => {
+                let uuid = uuid_value("--characteristic", args.next())?;
+                set_once("--characteristic", &mut raw.characteristic, uuid)?;
+                "--characteristic"
+            }
+            "--hex" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| general("--hex requires a value such as '01 02 ff'"))
+                    .and_then(|value| parse_hex(&value).map_err(general))?;
+                set_once("--hex", &mut raw.hex, value)?;
+                "--hex"
+            }
+            "--mode" => {
+                let mode = match args.next().as_deref() {
+                    Some("with-response") => WriteMode::WithResponse,
+                    Some("without-response") => WriteMode::WithoutResponse,
+                    _ => {
+                        return Err(general("--mode requires with-response or without-response"));
+                    }
+                };
+                set_once("--mode", &mut raw.mode, mode)?;
+                "--mode"
+            }
+            "--name" => {
+                let name = args
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(|| general("--name requires non-empty text"))?;
+                set_once("--name", &mut raw.name, name)?;
+                "--name"
+            }
+            "--seconds" => {
+                return Err(general(
+                    "--seconds was replaced by 'scan --duration D' and 'inspect --discovery-timeout D'",
+                ));
+            }
+            "--read" => return Err(general("--read was renamed to --read-all")),
+            _ if arg.starts_with('-') => return Err(general(format!("unknown option: {arg}"))),
+            _ => {
+                raw.positional.push(arg);
+                continue;
+            }
+        };
+        raw.flags.push(flag);
+    }
+    build(raw)
+}
+
+fn build(raw: Raw) -> Result<Parsed, UsageError> {
+    let (topic, rest) = match raw.positional.split_first() {
+        None if raw.help => return Ok(Parsed::Help(Topic::General)),
+        None if !raw.mock
+            && raw.replay.is_empty()
+            && raw.format.is_none()
+            && raw.flags.is_empty() =>
+        {
+            return Ok(Parsed::Help(Topic::General));
+        }
+        None => return Err(general("missing command")),
+        Some((command, rest)) if command == "help" => {
+            return match rest {
+                [] => Ok(Parsed::Help(Topic::General)),
+                [name] => Topic::from_command(name)
+                    .map(Parsed::Help)
+                    .ok_or_else(|| general(format!("unknown command: {name}"))),
+                _ => Err(general("help takes at most one command name")),
+            };
+        }
+        Some((command, rest)) => (
+            Topic::from_command(command)
+                .ok_or_else(|| general(format!("unknown command: {command}")))?,
+            rest,
+        ),
+    };
+    if raw.help {
+        return Ok(Parsed::Help(topic));
+    }
+    let name = topic.name();
+    let usage = |message: String| UsageError { message, topic };
+    if let Some(flag) = raw.flags.iter().find(|flag| !topic.accepts(flag)) {
+        return Err(usage(format!("{flag} is not an option of {name}")));
+    }
+    let source = match (raw.mock, raw.replay.is_empty()) {
+        (true, false) => return Err(general("--mock and --replay cannot be combined")),
+        (true, true) => Source::Mock,
+        (false, true) => Source::Native,
+        (false, false) => Source::Replay(raw.replay.clone()),
+    };
+    if topic == Topic::Write && matches!(source, Source::Replay(_)) {
+        return Err(usage(
+            "write is unavailable with --replay: a recording cannot receive commands".into(),
+        ));
+    }
+    let format = raw.format.unwrap_or(Format::Text);
+    if !topic.accepts_format(format) {
+        let supported = if topic == Topic::Watch {
+            "text or ndjson"
+        } else {
+            "text or json"
+        };
+        return Err(usage(format!("{name} supports --format {supported}")));
+    }
+    let id = match (topic, rest) {
+        (Topic::Scan, []) => None,
+        (Topic::Scan, [extra, ..]) => {
+            return Err(usage(format!("scan takes no arguments, got {extra}")));
+        }
+        (_, [id]) => Some(DeviceId(id.clone())),
+        (_, []) => return Err(usage(format!("{name} requires a DEVICE_ID"))),
+        (_, _) => return Err(usage(format!("{name} takes exactly one DEVICE_ID"))),
+    };
+    let timeout = within(&usage, "--timeout", raw.timeout, MAX_OPERATION)?;
+    let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
+    let session = Session {
+        discovery_timeout: within(
+            &usage,
+            "--discovery-timeout",
+            raw.discovery_timeout,
+            MAX_OPERATION,
+        )?
+        .unwrap_or(DEFAULT_DISCOVERY),
+        timeout,
+    };
+    let target = || -> Result<Target, UsageError> {
+        match (raw.services.as_slice(), raw.characteristic) {
+            ([service], Some(characteristic)) => Ok(Target {
+                service: *service,
+                characteristic,
+            }),
+            ([_, _, ..], _) => Err(usage(format!("{name} takes one --service"))),
+            _ => Err(usage(format!(
+                "{name} requires --service UUID and --characteristic UUID"
+            ))),
+        }
+    };
+    let command = match (topic, id) {
+        (Topic::Scan, _) => Command::Scan {
+            filter: ScanFilter {
+                services: raw.services.clone(),
+            },
+            name: raw.name.clone(),
+            duration: within(&usage, "--duration", raw.duration, MAX_OPERATION)?
+                .unwrap_or(DEFAULT_DISCOVERY),
+            timeout,
+        },
+        (Topic::Inspect, Some(id)) => Command::Inspect {
+            id,
+            session,
+            read_all: raw.read_all,
+        },
+        (Topic::Read, Some(id)) => Command::Read {
+            id,
+            target: target()?,
+            session,
+        },
+        (Topic::Watch, Some(id)) => Command::Watch {
+            id,
+            target: target()?,
+            session,
+            duration: within(&usage, "--duration", raw.duration, MAX_WATCH)?,
+        },
+        (Topic::Write, Some(id)) => Command::Write {
+            id,
+            target: target()?,
+            session,
+            value: raw
+                .hex
+                .clone()
+                .ok_or_else(|| usage("write requires --hex BYTES".into()))?,
+            mode: raw.mode.ok_or_else(|| {
+                usage("write requires --mode with-response or --mode without-response".into())
+            })?,
+        },
+        _ => unreachable!("device commands always have an ID"),
+    };
+    Ok(Parsed::Run(Options {
+        command,
+        source,
+        format,
+    }))
+}
+
+fn within(
+    usage: &impl Fn(String) -> UsageError,
+    flag: &str,
+    value: Option<Duration>,
+    max: Duration,
+) -> Result<Option<Duration>, UsageError> {
+    match value {
+        Some(value) if value > max => Err(usage(format!(
+            "{flag} must be at most {}",
+            format_duration(max)
+        ))),
+        value => Ok(value),
+    }
+}
+
+/// Best-effort format detection for reporting usage errors in the requested format.
+pub fn requested_format(args: &[String]) -> Format {
+    match args.windows(2).rev().find(|pair| pair[0] == "--format") {
+        Some(pair) if pair[1] == "json" => Format::Json,
+        Some(pair) if pair[1] == "ndjson" => Format::Ndjson,
+        _ => Format::Text,
+    }
+}
+
+fn general(message: impl Into<String>) -> UsageError {
+    UsageError {
+        message: message.into(),
+        topic: Topic::General,
+    }
+}
+
+fn set_once<T>(flag: &str, slot: &mut Option<T>, value: T) -> Result<(), UsageError> {
+    if slot.replace(value).is_some() {
+        return Err(general(format!("{flag} given more than once")));
+    }
+    Ok(())
+}
+
+fn uuid_value(flag: &str, value: Option<String>) -> Result<Uuid, UsageError> {
+    value.as_deref().and_then(parse_uuid).ok_or_else(|| {
+        general(format!(
+            "{flag} requires a UUID: full form, or 16/32-bit shorthand such as 180f"
+        ))
+    })
+}
+
+/// Parses `500ms`, `5s`, `1m` or `2h`. Per-flag maximums are checked by the caller.
+pub fn parse_duration(flag: &str, value: Option<String>) -> Result<Duration, UsageError> {
+    let invalid = || {
+        general(format!(
+            "{flag} requires a duration with a unit (ms, s, m, h), such as 5s"
+        ))
+    };
+    let value = value.ok_or_else(invalid)?;
+    let split = value
+        .find(|c: char| !c.is_ascii_digit())
+        .ok_or_else(invalid)?;
+    let (number, unit) = value.split_at(split);
+    let number: u64 = number.parse().map_err(|_| invalid())?;
+    let seconds = |factor: u64| number.checked_mul(factor).ok_or_else(invalid);
+    let duration = match unit {
+        "ms" => Duration::from_millis(number),
+        "s" => Duration::from_secs(number),
+        "m" => Duration::from_secs(seconds(60)?),
+        "h" => Duration::from_secs(seconds(3600)?),
+        _ => return Err(invalid()),
+    };
+    if duration.is_zero() {
+        return Err(general(format!("{flag} must be greater than zero")));
+    }
+    Ok(duration)
+}
+
+pub fn format_duration(duration: Duration) -> String {
+    let millis = duration.as_millis();
+    if !millis.is_multiple_of(1000) {
+        return format!("{millis}ms");
+    }
+    let seconds = millis / 1000;
+    if seconds >= 3600 && seconds.is_multiple_of(3600) {
+        format!("{}h", seconds / 3600)
+    } else if seconds >= 60 && seconds.is_multiple_of(60) {
+        format!("{}m", seconds / 60)
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+/// Accepts full UUIDs and 16/32-bit Bluetooth shorthand (`180f`, `0x2a19`, `0000180f`).
+pub fn parse_uuid(value: &str) -> Option<Uuid> {
+    let hex = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .unwrap_or(value);
+    if matches!(hex.len(), 4 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let short = u32::from_str_radix(hex, 16).ok()?;
+        return Some(Uuid::from_u128((u128::from(short) << 96) | BLUETOOTH_BASE));
+    }
+    if hex.len() != value.len() {
+        return None;
+    }
+    Uuid::parse_str(value).ok()
+}
+
+/// Parses hex bytes separated by whitespace or colons, each group optionally `0x`-prefixed.
+pub fn parse_hex(value: &str) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    for group in value.split(|c: char| c.is_whitespace() || c == ':') {
+        let digits = group
+            .strip_prefix("0x")
+            .or_else(|| group.strip_prefix("0X"))
+            .unwrap_or(group);
+        if digits.len() % 2 != 0 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!(
+                "--hex: '{group}' is not whole bytes of hex; use pairs of digits such as '01 02 ff'"
+            ));
+        }
+        for pair in digits.as_bytes().chunks(2) {
+            let pair = std::str::from_utf8(pair).expect("hex digits are ASCII");
+            bytes.push(u8::from_str_radix(pair, 16).expect("validated hex digits"));
+        }
+    }
+    match bytes.len() {
+        0 => Err("--hex requires at least one byte".into()),
+        n if n > MAX_WRITE_BYTES => Err(format!(
+            "--hex is {n} bytes; the maximum attribute value is {MAX_WRITE_BYTES} bytes"
+        )),
+        _ => Ok(bytes),
+    }
+}
