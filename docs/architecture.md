@@ -267,7 +267,12 @@ Steps, each keeping the CLI and all tests working:
    of its capability bits is not known. `bluevia monitor` shows the live state
    (text or NDJSON); verified with the mock, a scripted OPO connection and a
    scripted Sony headphone, not yet on hardware.
-3. Discovery moves from the CLI into the library.
+3. Done: `bluevia_device::discovery` holds scanning, finding a device (OS-held
+   first, then advertisements), the OS-held lookup services, merging held
+   devices into scan results, the name filter, paired Classic devices, and
+   `list` for one overview of both. It uses the caller's `Timer`, connects to
+   nothing and sends nothing. The CLI's `scan`, `paired` and device lookup are
+   thin calls into it.
 4. `bluevia-ffi` with UniFFI bindings for Swift.
 5. The macOS menu-bar app.
 

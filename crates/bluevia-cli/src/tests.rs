@@ -581,9 +581,14 @@ fn scripted(ids: Vec<&'static str>) -> (ScriptedAdapter, Arc<AtomicBool>) {
 #[tokio::test(start_paused = true)]
 async fn scan_deadline_drops_pending_stream() {
     let (adapter, dropped) = scripted(vec![]);
-    let devices = scan(&adapter, &ScanFilter::default(), Duration::from_secs(1))
-        .await
-        .unwrap();
+    let devices = bluevia_device::discovery::scan(
+        &adapter,
+        &ScanFilter::default(),
+        Duration::from_secs(1),
+        &crate::timer::TokioTimer::new(),
+    )
+    .await
+    .unwrap();
     assert!(devices.is_empty());
     assert!(dropped.load(Ordering::SeqCst));
 }
@@ -2396,11 +2401,16 @@ async fn find_device_uses_devices_the_os_holds_without_scanning() {
 async fn held_devices_are_absent_from_scans_and_need_a_matching_service() {
     use bluevia_core::Adapter;
     let adapter = bluevia_mock::MockAdapter::new(vec![held_battery_device("held", 42)]);
-    let devices = scan(&adapter, &ScanFilter::default(), Duration::from_millis(10))
-        .await
-        .unwrap();
+    let devices = bluevia_device::discovery::scan(
+        &adapter,
+        &ScanFilter::default(),
+        Duration::from_millis(10),
+        &crate::timer::TokioTimer::new(),
+    )
+    .await
+    .unwrap();
     assert!(devices.is_empty(), "a held device does not advertise");
-    let lookup = crate::commands::connection_lookup_services();
+    let lookup = bluevia_device::discovery::lookup_services();
     assert_eq!(adapter.connected(&lookup).await.unwrap().len(), 1);
     let unrelated = [Uuid::from_u128(0x1234)];
     assert!(adapter.connected(&unrelated).await.unwrap().is_empty());
@@ -2411,7 +2421,7 @@ fn scan_results_merge_and_render_held_devices() {
     let adapter = bluevia_mock::MockAdapter::new(vec![held_battery_device("held", 42)]);
     let held = futures_util::FutureExt::now_or_never(bluevia_core::Adapter::connected(
         &adapter,
-        &crate::commands::connection_lookup_services(),
+        &bluevia_device::discovery::lookup_services(),
     ))
     .unwrap()
     .unwrap();
@@ -2421,12 +2431,12 @@ fn scan_results_merge_and_render_held_devices() {
     let both_held = bluevia_mock::MockAdapter::new(vec![both]);
     let both_held = futures_util::FutureExt::now_or_never(bluevia_core::Adapter::connected(
         &both_held,
-        &crate::commands::connection_lookup_services(),
+        &bluevia_device::discovery::lookup_services(),
     ))
     .unwrap()
     .unwrap();
-    crate::commands::merge_held(&mut devices, both_held);
-    crate::commands::merge_held(&mut devices, held);
+    bluevia_device::discovery::merge_held(&mut devices, both_held);
+    bluevia_device::discovery::merge_held(&mut devices, held);
     assert_eq!(devices.len(), 2);
     assert!(devices.iter().all(|d| d.system_connected));
 

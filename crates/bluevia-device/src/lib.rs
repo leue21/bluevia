@@ -8,6 +8,7 @@
 //! caller-provided [`time::Timer`], so this crate does not depend on an async runtime.
 
 pub mod classic;
+pub mod discovery;
 pub mod drivers;
 pub mod feature;
 pub mod handle;

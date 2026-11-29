@@ -3,10 +3,9 @@
 use crate::args::{Command, Session, Source, Target, format_duration};
 use crate::render::short_uuid;
 use bluevia_core::*;
-use futures_util::StreamExt;
 use serde::Serialize;
-use std::{collections::BTreeMap, future::Future, time::Duration};
-use tokio::time::{Instant, timeout, timeout_at};
+use std::{future::Future, time::Duration};
+use tokio::time::timeout;
 
 pub enum Outcome {
     Scan {
@@ -157,24 +156,16 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
             timeout,
         } => {
             let adapter = open_adapter(source, timeout).await?;
-            let mut devices: Vec<Advertisement> = scan(adapter.as_ref(), &filter, duration)
-                .await?
-                .into_iter()
-                .map(|device| device.advertisement)
-                .collect();
-            let lookup = if filter.services.is_empty() {
-                connection_lookup_services()
-            } else {
-                filter.services.clone()
-            };
-            let held = bounded(
+            let timer = crate::timer::TokioTimer::new();
+            let devices = bluevia_device::discovery::nearby(
+                adapter.as_ref(),
+                &filter,
+                name.as_deref(),
+                duration,
+                &timer,
                 timeout,
-                "list connected devices",
-                adapter.connected(&lookup),
             )
             .await?;
-            merge_held(&mut devices, held);
-            devices.retain(|advertisement| name_matches(advertisement, name.as_deref()));
             Ok(Outcome::Scan { devices })
         }
         Command::Inspect {
@@ -339,6 +330,15 @@ pub struct KeepAlive {
     _adapter: Box<dyn Adapter>,
 }
 
+/// A held or advertising device; see [`bluevia_device::discovery::find`].
+pub async fn find_device(
+    adapter: &dyn Adapter,
+    id: &DeviceId,
+    limit: Duration,
+) -> Result<DiscoveredDevice> {
+    bluevia_device::discovery::find(adapter, id, limit, &crate::timer::TokioTimer::new()).await
+}
+
 /// Opens the adapter, waits for `id` to advertise, and connects.
 pub async fn connect(source: &Source, id: &DeviceId, session: Session) -> Result<Connected> {
     let adapter = open_adapter(source, session.timeout).await?;
@@ -494,14 +494,6 @@ pub async fn write_once(
         })?
 }
 
-pub fn name_matches(advertisement: &Advertisement, filter: Option<&str>) -> bool {
-    let Some(filter) = filter else { return true };
-    advertisement
-        .name
-        .as_deref()
-        .is_some_and(|name| name.to_lowercase().contains(&filter.to_lowercase()))
-}
-
 pub async fn bounded<T>(
     limit: Duration,
     operation: &str,
@@ -513,24 +505,6 @@ pub async fn bounded<T>(
             format!("{operation} exceeded {}", format_duration(limit)),
         )
     })?
-}
-
-/// Scans for the whole duration, keeping the last advertisement per device.
-pub async fn scan(
-    adapter: &dyn Adapter,
-    filter: &ScanFilter,
-    duration: Duration,
-) -> Result<Vec<DiscoveredDevice>> {
-    let deadline = Instant::now() + duration;
-    let mut stream = timeout_at(deadline, adapter.scan(filter))
-        .await
-        .map_err(|_| Error::new(ErrorKind::Timeout, "starting scan timed out"))??;
-    let mut devices = BTreeMap::new();
-    while let Ok(Some(item)) = timeout_at(deadline, stream.next()).await {
-        let ad = item?;
-        devices.insert(ad.advertisement.id.clone(), ad);
-    }
-    Ok(devices.into_values().collect())
 }
 
 /// Scans until `id` advertises, then stops scanning by dropping the stream.
@@ -634,9 +608,9 @@ async fn paired(source: &Source, limit: Duration) -> std::result::Result<Outcome
     }
     #[cfg(all(feature = "native", target_os = "macos"))]
     {
-        use bluevia_core::classic::ClassicAdapter;
         let adapter = bluevia_iobluetooth::IoBluetoothAdapter;
-        let devices = bounded(limit, "list paired devices", adapter.paired()).await?;
+        let timer = crate::timer::TokioTimer::new();
+        let devices = bluevia_device::discovery::paired(&adapter, &timer, limit).await?;
         Ok(Outcome::Paired { devices })
     }
     #[cfg(not(all(feature = "native", target_os = "macos")))]
@@ -648,67 +622,6 @@ async fn paired(source: &Source, limit: Duration) -> std::result::Result<Outcome
         )
         .into())
     }
-}
-
-/// Adds devices the OS holds to scan results: an advertising device is marked
-/// `system_connected`, a silent one is appended with what the OS knows about it.
-pub fn merge_held(devices: &mut Vec<Advertisement>, held: Vec<DiscoveredDevice>) {
-    for device in held {
-        match devices.iter_mut().find(|d| d.id == device.advertisement.id) {
-            Some(advertised) => advertised.system_connected = true,
-            None => devices.push(device.advertisement),
-        }
-    }
-}
-
-/// Services used to look up devices the OS is already connected to. CoreBluetooth needs at
-/// least one: GAP, GATT and Battery cover most peripherals; the OPO service covers the
-/// OnePlus/OPPO earbuds this tool supports.
-pub fn connection_lookup_services() -> Vec<Uuid> {
-    vec![
-        Uuid::from_u128(0x00001800_0000_1000_8000_00805f9b34fb),
-        Uuid::from_u128(0x00001801_0000_1000_8000_00805f9b34fb),
-        Uuid::from_u128(0x0000180f_0000_1000_8000_00805f9b34fb),
-        Uuid::from_u128(bluevia_opo::SERVICE),
-    ]
-}
-
-/// Returns the device with `id`: from the OS's existing connections first (devices held for
-/// audio may not advertise), otherwise from a scan that stops at the first match.
-pub async fn find_device(
-    adapter: &dyn Adapter,
-    id: &DeviceId,
-    limit: Duration,
-) -> Result<DiscoveredDevice> {
-    let lookup = connection_lookup_services();
-    let held = bounded(limit, "list connected devices", adapter.connected(&lookup)).await?;
-    if let Some(device) = held.into_iter().find(|d| d.advertisement.id == *id) {
-        return Ok(device);
-    }
-    let deadline = Instant::now() + limit;
-    let filter = ScanFilter::default();
-    let mut stream = timeout_at(deadline, adapter.scan(&filter))
-        .await
-        .map_err(|_| Error::new(ErrorKind::Timeout, "starting scan timed out"))??;
-    let window = loop {
-        match timeout_at(deadline, stream.next()).await {
-            Ok(Some(item)) => {
-                let discovered = item?;
-                if discovered.advertisement.id == *id {
-                    return Ok(discovered);
-                }
-            }
-            Ok(None) => break "before the scan ended".to_owned(),
-            Err(_) => break format!("within {}", format_duration(limit)),
-        }
-    };
-    Err(Error::new(
-        ErrorKind::NotFound,
-        format!(
-            "device {} did not advertise {window}; run scan to obtain a current ID",
-            id.0
-        ),
-    ))
 }
 
 #[derive(Debug, Serialize, PartialEq)]
