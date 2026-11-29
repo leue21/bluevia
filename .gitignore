@@ -1,3 +1,9 @@
 /target/
 .DS_Store
 /captures/
+# The macOS app: SwiftPM output, the bundle and the generated Rust bindings.
+/apps/macos/.build/
+/apps/macos/build/
+/apps/macos/Sources/BlueviaFFI/bluevia_ffi.swift
+/apps/macos/Sources/bluevia_ffiFFI/bluevia_ffiFFI.h
+/apps/macos/Sources/bluevia_ffiFFI/module.modulemap

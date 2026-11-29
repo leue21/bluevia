@@ -284,7 +284,13 @@ Steps, each keeping the CLI and all tests working:
    Verified by a Rust test of the exported API and a Swift program linked
    against the static library, both on the mock; `make bindings` generates
    the Swift files.
-5. The macOS menu-bar app.
+5. Done (first version): `apps/macos`, a SwiftUI `MenuBarExtra` app built with
+   SwiftPM and `build.sh` (no Xcode project). It lists devices, opens one,
+   shows battery and noise mode live with their origin, and switches noise mode
+   on the user's choice; `--mock` uses the demo device. It uses
+   `ObservableObject` rather than the `@Observable` macro, so it builds without
+   macro plugins. Built and started in demo mode; the window and the native
+   backends are not yet checked on hardware, and CI does not build it.
 
 ## Next milestones
 
