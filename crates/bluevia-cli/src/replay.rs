@@ -185,6 +185,11 @@ fn parse_events(recording: &mut Recording, text: &str) -> Result<()> {
         match event.get("type").and_then(Value::as_str) {
             Some("start") => {
                 check_schema(&event).map_err(at_line)?;
+                if event.get("kind").and_then(Value::as_str) == Some("exchange") {
+                    return Err(invalid(format!(
+                        "line {line_number}: exchange captures cannot be replayed yet"
+                    )));
+                }
                 if let Some(open) = current.take() {
                     recording.captures.push(open);
                 }

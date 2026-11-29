@@ -1481,3 +1481,236 @@ fn replay_flag_rules() {
     .unwrap_err();
     assert!(error.message.contains("write is unavailable with --replay"));
 }
+
+const SCRATCH: &str = "b1e0a000-0000-4000-8000-000000000001 b1e0a000-0000-4000-8000-000000000002";
+
+#[test]
+fn parses_exchange_scripts() {
+    use crate::exchange::{Step, parse_script};
+    let script = parse_script(&format!(
+        "# hello\n\nsubscribe 180f 2a19\nwrite without-response {SCRATCH} AA 07 00 01\n  wait 1500ms  \nwrite with-response {SCRATCH} 0x0102\n"
+    ))
+    .unwrap();
+    assert_eq!(script.subscriptions, [battery_target()]);
+    assert_eq!(
+        script.steps,
+        [
+            Step::Write {
+                target: scratch_target(),
+                mode: WriteMode::WithoutResponse,
+                value: vec![0xaa, 0x07, 0x00, 0x01],
+            },
+            Step::Wait(Duration::from_millis(1500)),
+            Step::Write {
+                target: scratch_target(),
+                mode: WriteMode::WithResponse,
+                value: vec![1, 2],
+            },
+        ]
+    );
+    for (text, expected) in [
+        ("", "script is empty"),
+        ("# only a comment", "script is empty"),
+        (
+            "wait 1s\nsubscribe 180f 2a19",
+            "line 2: subscribe must come before",
+        ),
+        (
+            "subscribe 180f 2a19\nsubscribe 180f 2a19",
+            "line 2: duplicate subscription",
+        ),
+        ("subscribe 180f", "line 1: expected: subscribe"),
+        ("subscribe 180f nope", "line 1: 'nope' is not a UUID"),
+        ("wait", "line 1: expected: wait"),
+        ("wait 5", "line 1: wait requires a duration"),
+        ("wait 6m", "line 1: wait must be at most 5m"),
+        ("write fast 180f 2a19 01", "line 1: write mode must be"),
+        (
+            "write with-response 180f 2a19",
+            "line 1: expected: write MODE",
+        ),
+        ("write with-response 180f 2a19 0g", "line 1: write value"),
+        ("send 01", "line 1: unknown keyword send"),
+    ] {
+        let error = parse_script(text).unwrap_err();
+        assert!(error.contains(expected), "{text:?}: {error}");
+    }
+}
+
+#[test]
+fn exchange_plan_lists_every_byte_without_connecting() {
+    let script = crate::exchange::parse_script(&format!(
+        "subscribe 180f 2a19\nwrite without-response {SCRATCH} aa 07\nwait 2s\n"
+    ))
+    .unwrap();
+    let plan = crate::exchange::plan(&DeviceId("dev".into()), &script);
+    assert!(plan.starts_with("Plan for dev (dry run: nothing connected or sent)\n"));
+    assert!(plan.contains("  subscribe  180f/2a19\n"));
+    assert!(plan.contains("without-response b1e0a000-0000-4000-8000-000000000001/b1e0a000-0000-4000-8000-000000000002  aa 07  (2 bytes)"));
+    assert!(plan.contains("  wait       2s\n"));
+    assert!(plan.ends_with("1 subscription(s), 1 write(s), 2 step(s)\n"));
+}
+
+#[test]
+fn parses_exchange_options() {
+    let options = run_options(&["exchange", "dev", "--script", "s.txt", "--dry-run"]);
+    assert!(matches!(
+        options.command,
+        Command::Exchange { id, script, dry_run: true, .. }
+            if id.0 == "dev" && script == std::path::Path::new("s.txt")
+    ));
+    for args in [
+        vec!["exchange", "dev"],
+        vec!["exchange", "dev", "--script", "a", "--script", "b"],
+        vec!["exchange", "dev", "--script", "a", "--format", "json"],
+        vec!["exchange", "dev", "--script", "a", "--hex", "01"],
+        vec!["--replay", "x.json", "exchange", "dev", "--script", "a"],
+        vec![
+            "watch",
+            "dev",
+            "--service",
+            "180f",
+            "--characteristic",
+            "2a19",
+            "--dry-run",
+        ],
+    ] {
+        assert!(parse_args(&args).is_err(), "accepted {args:?}");
+    }
+    assert!(matches!(
+        parse_args(&["help", "exchange"]),
+        Ok(Parsed::Help(t)) if t.help().contains("--dry-run")
+    ));
+}
+
+async fn mock_exchange(
+    text: &str,
+    interrupt: impl std::future::Future<Output = ()>,
+) -> (crate::exchange::ExchangeSummary, Recorded) {
+    let script = crate::exchange::parse_script(text).unwrap();
+    let mut recorded = Recorded::default();
+    let summary = {
+        let mut sink = |event: crate::exchange::ExchangeEvent<'_>| {
+            render::exchange_event(
+                &mut recorded.out,
+                &mut recorded.status,
+                Format::Ndjson,
+                "mock",
+                &event,
+            )
+        };
+        crate::exchange::exchange(
+            &Source::Mock,
+            &DeviceId("mock:battery".into()),
+            SESSION,
+            &script,
+            interrupt,
+            &mut sink,
+        )
+        .await
+    };
+    render::exchange_end(
+        &mut recorded.out,
+        &mut recorded.status,
+        Format::Ndjson,
+        "mock",
+        &summary,
+    )
+    .unwrap();
+    (summary, recorded)
+}
+
+#[tokio::test]
+async fn exchange_records_writes_and_notifications_on_one_connection() {
+    use crate::exchange::ExchangeEnd;
+    let (summary, recorded) = mock_exchange(
+        &format!(
+            "subscribe 180f 2a19\nwrite with-response {SCRATCH} aa 07\nwait 20ms\nwrite without-response {SCRATCH} 01\n"
+        ),
+        std::future::pending(),
+    )
+    .await;
+    assert_eq!(summary.reason, ExchangeEnd::Completed);
+    assert!(summary.succeeded());
+    assert_eq!((summary.writes, summary.notifications), (2, 2));
+    assert!(summary.cleanup_error.is_none());
+    let lines = recorded.lines();
+    let types: Vec<_> = lines.iter().map(|l| l["type"].as_str().unwrap()).collect();
+    assert_eq!(types.first(), Some(&"start"));
+    assert_eq!(types.last(), Some(&"end"));
+    assert_eq!(types.iter().filter(|t| **t == "write").count(), 2);
+    assert_eq!(types.iter().filter(|t| **t == "notification").count(), 2);
+    assert_eq!(lines[0]["kind"], "exchange");
+    assert_eq!(
+        lines[0]["subscriptions"][0]["characteristic"],
+        "00002a19-0000-1000-8000-00805f9b34fb"
+    );
+    let writes: Vec<_> = lines.iter().filter(|l| l["type"] == "write").collect();
+    assert_eq!(writes[0]["value"], serde_json::json!([0xaa, 0x07]));
+    assert_eq!(writes[0]["mode"], "with_response");
+    assert_eq!(writes[1]["mode"], "without_response");
+    let notification = lines.iter().find(|l| l["type"] == "notification").unwrap();
+    assert_eq!(
+        notification["service"],
+        "0000180f-0000-1000-8000-00805f9b34fb"
+    );
+    let end = lines.last().unwrap();
+    assert_eq!(end["reason"], "completed");
+    assert_eq!(end["writes"], 2);
+}
+
+#[tokio::test]
+async fn exchange_checks_every_target_before_sending_anything() {
+    use crate::exchange::ExchangeEnd;
+    for (text, kind) in [
+        (
+            format!("write with-response {SCRATCH} 01\nwrite with-response 180f 2a19 01"),
+            ErrorKind::Unsupported,
+        ),
+        (
+            format!("write with-response {SCRATCH} 01\nwrite with-response 180f 2a1a 01"),
+            ErrorKind::NotFound,
+        ),
+        (
+            format!("subscribe {SCRATCH}\nwait 1ms"),
+            ErrorKind::Unsupported,
+        ),
+    ] {
+        let (summary, recorded) = mock_exchange(&text, std::future::pending()).await;
+        assert_eq!(summary.reason, ExchangeEnd::Failed, "{text}");
+        assert_eq!(summary.error.unwrap().kind, kind, "{text}");
+        assert_eq!(summary.writes, 0, "{text}");
+        let lines = recorded.lines();
+        assert_eq!(lines.len(), 1, "only an end event: {text}");
+        assert_eq!(lines[0]["writes"], 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn exchange_interrupt_stops_before_later_writes() {
+    use crate::exchange::ExchangeEnd;
+    let (summary, recorded) = mock_exchange(
+        &format!("write with-response {SCRATCH} 01\nwait 60s\nwrite with-response {SCRATCH} 02"),
+        tokio::time::sleep(Duration::from_secs(5)),
+    )
+    .await;
+    assert_eq!(summary.reason, ExchangeEnd::Interrupted);
+    assert!(summary.succeeded());
+    assert_eq!(summary.writes, 1);
+    assert_eq!(recorded.lines().last().unwrap()["reason"], "interrupted");
+}
+
+#[tokio::test]
+async fn replay_rejects_exchange_captures() {
+    let (_, recorded) =
+        mock_exchange("subscribe 180f 2a19\nwait 1ms", std::future::pending()).await;
+    let mut recording = crate::replay::Recording::default();
+    let error =
+        crate::replay::parse_into(&mut recording, std::str::from_utf8(&recorded.out).unwrap())
+            .unwrap_err();
+    assert!(
+        error
+            .context
+            .contains("exchange captures cannot be replayed yet")
+    );
+}

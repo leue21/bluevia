@@ -1,5 +1,6 @@
 mod args;
 mod commands;
+mod exchange;
 mod render;
 mod replay;
 mod watch;
@@ -32,10 +33,10 @@ async fn main() -> ExitCode {
             return ExitCode::from(EXIT_USAGE);
         }
     };
-    if matches!(options.command, Command::Watch { .. }) {
-        run_watch(options).await
-    } else {
-        run(options).await
+    match options.command {
+        Command::Watch { .. } => run_watch(options).await,
+        Command::Exchange { .. } => run_exchange(options).await,
+        _ => run(options).await,
     }
 }
 
@@ -82,13 +83,6 @@ async fn run_watch(options: Options) -> ExitCode {
     };
     let backend = commands::backend_name(&options.source);
     let format = options.format;
-    let interrupt = async {
-        // Without a handler Ctrl-C would kill the process before cleanup. If installing it
-        // fails, keep watching rather than treating that as an interrupt.
-        if tokio::signal::ctrl_c().await.is_err() {
-            std::future::pending::<()>().await;
-        }
-    };
     let mut sink = |event: watch::WatchEvent<'_>| {
         render::watch_event(
             &mut io::stdout().lock(),
@@ -104,11 +98,72 @@ async fn run_watch(options: Options) -> ExitCode {
         target,
         session,
         duration,
-        interrupt,
+        ctrl_c(),
         &mut sink,
     )
     .await;
     let _ = render::watch_end(
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+        format,
+        backend,
+        &summary,
+    );
+    if !summary.succeeded() {
+        ExitCode::from(EXIT_FAILURE)
+    } else if summary.cleanup_error.is_some() {
+        ExitCode::from(EXIT_PARTIAL)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+/// Resolves when Ctrl-C arrives. Without a handler Ctrl-C would kill the process before
+/// cleanup; if installing it fails, never resolve rather than treat that as an interrupt.
+async fn ctrl_c() {
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+async fn run_exchange(options: Options) -> ExitCode {
+    let Command::Exchange {
+        id,
+        session,
+        script: path,
+        dry_run,
+    } = options.command
+    else {
+        unreachable!("run_exchange is only called for exchange");
+    };
+    let script = match std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read: {error}"))
+        .and_then(|text| exchange::parse_script(&text))
+    {
+        Ok(script) => script,
+        Err(message) => {
+            eprintln!("bluevia: script {}: {message}", path.display());
+            return ExitCode::from(EXIT_USAGE);
+        }
+    };
+    if dry_run {
+        print!("{}", exchange::plan(&id, &script));
+        return ExitCode::SUCCESS;
+    }
+    let backend = commands::backend_name(&options.source);
+    let format = options.format;
+    let mut sink = |event: exchange::ExchangeEvent<'_>| {
+        render::exchange_event(
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+            format,
+            backend,
+            &event,
+        )
+    };
+    let summary =
+        exchange::exchange(&options.source, &id, session, &script, ctrl_c(), &mut sink).await;
+    let _ = render::exchange_end(
         &mut io::stdout().lock(),
         &mut io::stderr().lock(),
         format,

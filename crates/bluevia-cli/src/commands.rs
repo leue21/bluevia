@@ -151,7 +151,9 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
                 }),
             }
         }
-        Command::Watch { .. } => unreachable!("watch is executed by crate::watch"),
+        Command::Watch { .. } | Command::Exchange { .. } => {
+            unreachable!("streaming commands run in crate::watch and crate::exchange")
+        }
     }
 }
 
@@ -282,16 +284,35 @@ pub async fn write_target(
 ) -> Result<()> {
     let services = bounded(limit, "service discovery", connection.services()).await?;
     let characteristic = select(&services, target)?;
-    if !characteristic.properties().supports_write(mode) {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            format!(
-                "characteristic {} does not support write {}",
-                short_uuid(target.characteristic),
-                mode_name(mode)
-            ),
-        ));
+    check_write_mode(characteristic, target, mode)?;
+    write_once(characteristic, value, mode, limit).await
+}
+
+pub fn check_write_mode(
+    characteristic: &dyn Characteristic,
+    target: Target,
+    mode: WriteMode,
+) -> Result<()> {
+    if characteristic.properties().supports_write(mode) {
+        return Ok(());
     }
+    Err(Error::new(
+        ErrorKind::Unsupported,
+        format!(
+            "characteristic {} does not support write {}",
+            short_uuid(target.characteristic),
+            mode_name(mode)
+        ),
+    ))
+}
+
+/// One write attempt. A timeout leaves the outcome unknown and says so.
+pub async fn write_once(
+    characteristic: &dyn Characteristic,
+    value: &[u8],
+    mode: WriteMode,
+    limit: Duration,
+) -> Result<()> {
     timeout(limit, characteristic.write(value, mode))
         .await
         .map_err(|_| {

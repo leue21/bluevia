@@ -4,6 +4,7 @@ use crate::args::{BLUETOOTH_BASE, Format, Target, UsageError};
 use crate::commands::{
     CharacteristicReport, ErrorReport, Failure, InspectionReport, Outcome, ReadStatus, mode_name,
 };
+use crate::exchange::{ExchangeEvent, ExchangeSummary};
 use crate::watch::{WatchEvent, WatchSummary};
 use bluevia_core::{Advertisement, Properties, Uuid, WriteMode};
 use serde_json::json;
@@ -271,6 +272,159 @@ pub fn watch_end(
             "schema_version": SCHEMA_VERSION,
             "backend": backend,
             "reason": summary.reason.code(),
+            "notifications": summary.notifications,
+            "error": summary.error.as_ref().map(ErrorReport::from),
+            "cleanup_error": summary.cleanup_error.as_ref().map(ErrorReport::from),
+        }),
+    )
+}
+
+pub fn exchange_event(
+    out: &mut impl Write,
+    status: &mut impl Write,
+    format: Format,
+    backend: &str,
+    event: &ExchangeEvent<'_>,
+) -> io::Result<()> {
+    let ndjson = format == Format::Ndjson;
+    match event {
+        ExchangeEvent::Start {
+            device,
+            subscriptions,
+        } => {
+            if ndjson {
+                let subscriptions: Vec<_> = subscriptions
+                    .iter()
+                    .map(|(target, properties)| {
+                        json!({
+                            "service": target.service,
+                            "characteristic": target.characteristic,
+                            "properties": properties,
+                        })
+                    })
+                    .collect();
+                return write_line(
+                    out,
+                    &json!({
+                        "type": "start",
+                        "kind": "exchange",
+                        "schema_version": SCHEMA_VERSION,
+                        "backend": backend,
+                        "device": device,
+                        "subscriptions": subscriptions,
+                    }),
+                );
+            }
+            let names: Vec<_> = subscriptions.iter().map(|(t, _)| target_text(*t)).collect();
+            writeln!(
+                status,
+                "Exchange with {}; subscribed to {}; press Ctrl-C to stop",
+                device.id.0,
+                if names.is_empty() {
+                    "nothing".to_owned()
+                } else {
+                    names.join(", ")
+                }
+            )
+        }
+        ExchangeEvent::Write {
+            timestamp,
+            elapsed,
+            target,
+            mode,
+            value,
+        } => {
+            if ndjson {
+                return write_line(
+                    out,
+                    &json!({
+                        "type": "write",
+                        "timestamp": rfc3339(*timestamp),
+                        "elapsed_ms": elapsed.as_millis() as u64,
+                        "service": target.service,
+                        "characteristic": target.characteristic,
+                        "mode": mode_name(*mode).replace('-', "_"),
+                        "value": value,
+                    }),
+                );
+            }
+            writeln!(
+                out,
+                "{}  +{:.3}s  > {}  {}",
+                rfc3339(*timestamp),
+                elapsed.as_secs_f64(),
+                target_text(*target),
+                hex(value)
+            )?;
+            out.flush()
+        }
+        ExchangeEvent::Notification {
+            timestamp,
+            elapsed,
+            target,
+            value,
+        } => {
+            if ndjson {
+                return write_line(
+                    out,
+                    &json!({
+                        "type": "notification",
+                        "timestamp": rfc3339(*timestamp),
+                        "elapsed_ms": elapsed.as_millis() as u64,
+                        "service": target.service,
+                        "characteristic": target.characteristic,
+                        "value": value,
+                    }),
+                );
+            }
+            writeln!(
+                out,
+                "{}  +{:.3}s  < {}  {}",
+                rfc3339(*timestamp),
+                elapsed.as_secs_f64(),
+                target_text(*target),
+                hex(value)
+            )?;
+            out.flush()
+        }
+    }
+}
+
+pub fn exchange_end(
+    out: &mut impl Write,
+    status: &mut impl Write,
+    format: Format,
+    backend: &str,
+    summary: &ExchangeSummary,
+) -> io::Result<()> {
+    if let Some(error) = &summary.error {
+        writeln!(status, "bluevia: {error}")?;
+    }
+    if let Some(error) = &summary.output_error {
+        writeln!(status, "bluevia: writing output failed: {error}")?;
+    }
+    if let Some(error) = &summary.cleanup_error {
+        writeln!(status, "bluevia: disconnect failed: {error}")?;
+    }
+    writeln!(
+        status,
+        "Stopped ({}) after {} write(s) and {} notification(s)",
+        summary.reason.code(),
+        summary.writes,
+        summary.notifications
+    )?;
+    if format != Format::Ndjson || summary.output_error.is_some() {
+        return Ok(());
+    }
+    write_line(
+        out,
+        &json!({
+            "type": "end",
+            "kind": "exchange",
+            "schema_version": SCHEMA_VERSION,
+            "backend": backend,
+            "reason": summary.reason.code(),
+            "writes": summary.writes,
             "notifications": summary.notifications,
             "error": summary.error.as_ref().map(ErrorReport::from),
             "cleanup_error": summary.cleanup_error.as_ref().map(ErrorReport::from),

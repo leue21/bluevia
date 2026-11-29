@@ -32,6 +32,10 @@ cargo run -p bluevia-cli -- --format ndjson watch '<device-id>' \
 cargo run -p bluevia-cli -- write '<device-id>' --service <uuid> --characteristic <uuid> \
     --hex '01 02 ff' --mode with-response
 
+# Several steps on ONE connection (handshakes need this): preview, then run.
+cargo run -p bluevia-cli -- exchange '<device-id>' --script captures/hello.txt --dry-run
+cargo run -p bluevia-cli -- --format ndjson exchange '<device-id>' --script captures/hello.txt
+
 # Read every readable characteristic and save a JSON report locally.
 cargo run -p bluevia-cli -- --format json inspect '<device-id>' --read-all > captures/device.json
 ```
@@ -74,6 +78,18 @@ hand-off to the Bluetooth stack (`acknowledged: false`), not that the device
 acted on it; read back or watch to verify. A timed-out write has an unknown
 outcome. Mock mode adds a writable scratch characteristic
 (`b1e0a000-0000-4000-8000-000000000001` / `...0002`) next to the battery.
+
+`exchange` runs a script over a single connection: `subscribe SERVICE
+CHARACTERISTIC` lines first, then `write MODE SERVICE CHARACTERISTIC HEX...` and
+`wait DURATION` steps; `#` starts a comment. Every target is resolved and
+checked before anything is subscribed or written, so an invalid script sends
+nothing; `--dry-run` prints the exact bytes without connecting. Writes are sent
+once; the exchange stops at the first failed write, stream error or Ctrl-C and
+disconnects. Notifications from all subscriptions are recorded throughout,
+including during waits; end with a `wait` to collect late replies. Output is
+text (`>` writes, `<` notifications) or NDJSON (`start`, `write`,
+`notification`, `end` events with `"kind": "exchange"`). Exchange captures are
+not replayable yet, and `exchange` is refused under `--replay`.
 
 Exit status: 0 success, 1 operation failed, 2 usage error, 3 partial result
 (data was printed but a read, discovery or disconnect failed).
@@ -123,8 +139,8 @@ cargo run -p bluevia-cli -- --replay captures/device.json \
 | `bluevia-cli` | Bounded scanning, service discovery, opt-in reads, text and JSON output |
 
 Library APIs include read, write-with-response, write-without-response, and
-notification subscriptions. The CLI exposes scan, inspect, read, watch
-and write.
+notification subscriptions. The CLI exposes scan, inspect, read, watch,
+write and exchange.
 Characteristic handles borrow their connection; repeated UUIDs are not collapsed.
 Discovery and inspection failures still trigger an explicit disconnect attempt.
 

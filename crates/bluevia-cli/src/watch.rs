@@ -214,7 +214,7 @@ pub async fn stream_notifications(
 }
 
 /// Runs `future` unless `interrupt` resolves first.
-async fn race<T>(
+pub async fn race<T>(
     interrupt: Pin<&mut impl Future<Output = ()>>,
     future: impl Future<Output = T>,
 ) -> Option<T> {

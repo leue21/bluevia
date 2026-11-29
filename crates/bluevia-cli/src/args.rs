@@ -27,6 +27,7 @@ pub enum Topic {
     Read,
     Watch,
     Write,
+    Exchange,
 }
 
 /// A characteristic addressed by type. Matches must be unique on the device.
@@ -73,6 +74,12 @@ pub enum Command {
         value: Vec<u8>,
         mode: WriteMode,
     },
+    Exchange {
+        id: DeviceId,
+        session: Session,
+        script: PathBuf,
+        dry_run: bool,
+    },
 }
 
 /// Where devices come from.
@@ -112,6 +119,7 @@ impl Topic {
             Self::Read => "bluevia help read",
             Self::Watch => "bluevia help watch",
             Self::Write => "bluevia help write",
+            Self::Exchange => "bluevia help exchange",
         }
     }
 
@@ -123,6 +131,7 @@ impl Topic {
             Self::Read => READ_HELP,
             Self::Watch => WATCH_HELP,
             Self::Write => WRITE_HELP,
+            Self::Exchange => EXCHANGE_HELP,
         }
     }
 
@@ -134,6 +143,7 @@ impl Topic {
             Self::Read => "read",
             Self::Watch => "watch",
             Self::Write => "write",
+            Self::Exchange => "exchange",
         }
     }
 
@@ -144,6 +154,7 @@ impl Topic {
             "read" => Some(Self::Read),
             "watch" => Some(Self::Watch),
             "write" => Some(Self::Write),
+            "exchange" => Some(Self::Exchange),
             _ => None,
         }
     }
@@ -165,13 +176,14 @@ impl Topic {
                 SESSION.contains(&flag)
                     || matches!(flag, "--service" | "--characteristic" | "--hex" | "--mode")
             }
+            Self::Exchange => SESSION.contains(&flag) || matches!(flag, "--script" | "--dry-run"),
             Self::General => false,
         }
     }
 
     fn accepts_format(self, format: Format) -> bool {
         match self {
-            Self::Watch => format != Format::Json,
+            Self::Watch | Self::Exchange => format != Format::Json,
             _ => format != Format::Ndjson,
         }
     }
@@ -188,6 +200,7 @@ Commands:
   read       Read one characteristic
   watch      Stream notifications from one characteristic
   write      Write bytes to one characteristic
+  exchange   Run a scripted subscribe/write sequence over one connection
   help       Show help for a command
 
 Global options:
@@ -352,6 +365,43 @@ Examples:
       --characteristic <uuid> --hex 00 --mode without-response
 ";
 
+const EXCHANGE_HELP: &str = "\
+Usage: bluevia exchange DEVICE_ID --script FILE [--dry-run]
+                        [--discovery-timeout D] [--timeout D]
+
+Connect once, subscribe to the script's characteristics, run its writes and
+waits in order, and record every write and notification. Protocols that need
+a handshake before commands only work within one connection, which separate
+write and watch invocations cannot provide.
+
+Script format, one step per line; # starts a comment:
+  subscribe SERVICE CHARACTERISTIC
+  write with-response|without-response SERVICE CHARACTERISTIC HEX...
+  wait DURATION
+All subscribe lines come first. UUIDs accept shorthand such as 180f. End with a
+wait to collect late replies: the exchange ends after the last step.
+
+Options:
+  --script FILE          The script to run (required)
+  --dry-run              Print what would be sent; do not connect
+  --discovery-timeout D  How long to wait for the device to advertise
+                         (default 5s, max 5m)
+  --timeout D            Deadline for each Bluetooth operation on its own,
+                         including each write (default 10s, max 5m)
+
+Before subscribing or writing anything, every target is resolved and checked
+(notify support, write mode), so an invalid script sends nothing. Writes are
+sent once and never retried. The exchange stops at the first failed write or
+stream error, or on Ctrl-C, and then disconnects. Output is text (writes '>',
+notifications '<') or --format ndjson: start, write, notification and end
+events. Exit status: 0 completed or interrupted, 1 failed, 3 if only
+disconnect failed.
+
+Examples:
+  bluevia exchange '<device-id>' --script hello.txt --dry-run
+  bluevia --format ndjson exchange '<device-id>' --script hello.txt > captures/hello.ndjson
+";
+
 #[derive(Default)]
 struct Raw {
     mock: bool,
@@ -365,6 +415,8 @@ struct Raw {
     services: Vec<Uuid>,
     characteristic: Option<Uuid>,
     hex: Option<Vec<u8>>,
+    script: Option<PathBuf>,
+    dry_run: bool,
     mode: Option<WriteMode>,
     name: Option<String>,
     flags: Vec<&'static str>,
@@ -429,6 +481,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageErro
                 let uuid = uuid_value("--characteristic", args.next())?;
                 set_once("--characteristic", &mut raw.characteristic, uuid)?;
                 "--characteristic"
+            }
+            "--script" => {
+                let path = args
+                    .next()
+                    .filter(|path| !path.is_empty())
+                    .ok_or_else(|| general("--script requires a file path"))?;
+                set_once("--script", &mut raw.script, PathBuf::from(path))?;
+                "--script"
+            }
+            "--dry-run" => {
+                raw.dry_run = true;
+                "--dry-run"
             }
             "--hex" => {
                 let value = args
@@ -514,14 +578,15 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
         (false, true) => Source::Native,
         (false, false) => Source::Replay(raw.replay.clone()),
     };
-    if topic == Topic::Write && matches!(source, Source::Replay(_)) {
-        return Err(usage(
-            "write is unavailable with --replay: a recording cannot receive commands".into(),
-        ));
+    if matches!(topic, Topic::Write | Topic::Exchange) && matches!(source, Source::Replay(_)) {
+        return Err(usage(format!(
+            "{} is unavailable with --replay: a recording cannot receive commands",
+            topic.name()
+        )));
     }
     let format = raw.format.unwrap_or(Format::Text);
     if !topic.accepts_format(format) {
-        let supported = if topic == Topic::Watch {
+        let supported = if matches!(topic, Topic::Watch | Topic::Exchange) {
             "text or ndjson"
         } else {
             "text or json"
@@ -598,6 +663,15 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
             mode: raw.mode.ok_or_else(|| {
                 usage("write requires --mode with-response or --mode without-response".into())
             })?,
+        },
+        (Topic::Exchange, Some(id)) => Command::Exchange {
+            id,
+            session,
+            script: raw
+                .script
+                .clone()
+                .ok_or_else(|| usage("exchange requires --script FILE".into()))?,
+            dry_run: raw.dry_run,
         },
         _ => unreachable!("device commands always have an ID"),
     };
