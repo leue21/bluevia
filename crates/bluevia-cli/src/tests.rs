@@ -2005,3 +2005,235 @@ async fn unparsable_battery_replies_keep_their_raw_bytes() {
         error.context
     );
 }
+
+fn h(text: &str) -> Vec<u8> {
+    text.split_whitespace()
+        .map(|b| u8::from_str_radix(b, 16).unwrap())
+        .collect()
+}
+
+const Q40: &str = "aa 09 00 00 0c 01 40 02 00 01 01";
+const Q42: &str = "aa 09 00 00 0c 01 42 02 00 01 01";
+const Q44: &str = "aa 09 00 00 0c 01 44 02 00 01 01";
+const SET41_TRANSPARENCY: &str = "aa 0a 00 00 04 04 41 03 00 01 01 02";
+
+fn mode_reply(sequence: u8, mode: u8) -> Vec<u8> {
+    h(&format!(
+        "aa 0b 00 00 0c 81 {sequence:02x} 04 00 00 01 01 {mode:02x}"
+    ))
+}
+
+fn anc_fake(replies: Vec<(&str, Vec<Vec<u8>>)>) -> Arc<OpoFake> {
+    let mut all = vec![(bluevia_opo::HELLO.to_vec(), vec![NORD_HELLO_REPLY.to_vec()])];
+    all.extend(replies.into_iter().map(|(trigger, r)| (h(trigger), r)));
+    Arc::new(OpoFake {
+        replies: all,
+        ..OpoFake::default()
+    })
+}
+
+fn written(fake: &OpoFake) -> Vec<Vec<u8>> {
+    fake.written.lock().unwrap().clone()
+}
+
+#[tokio::test]
+async fn anc_reads_the_mode_without_setting_anything() {
+    let fake = anc_fake(vec![(Q40, vec![mode_reply(0x40, 0x01)])]);
+    let report = crate::anc::run(&OpoConnection(fake.clone()), None, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(report.mode.mode, Some(bluevia_opo::NoiseMode::On));
+    assert!(!report.changed);
+    assert_eq!(written(&fake), [bluevia_opo::HELLO.to_vec(), h(Q40)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn anc_sets_the_mode_and_confirms_it_by_reading_back() {
+    use bluevia_opo::NoiseMode;
+    let fake = anc_fake(vec![
+        (Q40, vec![mode_reply(0x40, 0x01)]),
+        (SET41_TRANSPARENCY, vec![h("aa 08 00 00 04 84 41 01 00 00")]),
+        (Q42, vec![mode_reply(0x42, 0x10)]),
+    ]);
+    let report = crate::anc::run(
+        &OpoConnection(fake.clone()),
+        Some(NoiseMode::Transparency),
+        LIMIT,
+    )
+    .await
+    .unwrap();
+    assert!(report.changed);
+    assert_eq!(report.previous.unwrap().mode, Some(NoiseMode::On));
+    assert_eq!(report.mode.mode, Some(NoiseMode::Transparency));
+    assert_eq!(report.mode.raw, 0x10);
+    // Byte for byte the exchange verified on Nord Buds 4.
+    assert_eq!(
+        written(&fake),
+        [
+            bluevia_opo::HELLO.to_vec(),
+            h(Q40),
+            h(SET41_TRANSPARENCY),
+            h(Q42)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn anc_does_not_set_a_mode_that_is_already_active() {
+    let fake = anc_fake(vec![(Q40, vec![mode_reply(0x40, 0x10)])]);
+    let report = crate::anc::run(
+        &OpoConnection(fake.clone()),
+        Some(bluevia_opo::NoiseMode::Transparency),
+        LIMIT,
+    )
+    .await
+    .unwrap();
+    assert!(!report.changed);
+    assert_eq!(written(&fake), [bluevia_opo::HELLO.to_vec(), h(Q40)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn anc_reads_back_once_more_before_giving_up() {
+    use bluevia_opo::NoiseMode;
+    let ack = vec![h("aa 08 00 00 04 84 41 01 00 00")];
+    // Late switch: second read-back confirms.
+    let fake = anc_fake(vec![
+        (Q40, vec![mode_reply(0x40, 0x01)]),
+        (SET41_TRANSPARENCY, ack.clone()),
+        (Q42, vec![mode_reply(0x42, 0x01)]),
+        (Q44, vec![mode_reply(0x44, 0x10)]),
+    ]);
+    let report = crate::anc::run(
+        &OpoConnection(fake.clone()),
+        Some(NoiseMode::Transparency),
+        LIMIT,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.mode.mode, Some(NoiseMode::Transparency));
+    assert_eq!(written(&fake).len(), 5);
+    // Never switches: fails after exactly two read-backs, without resending the set.
+    let fake = anc_fake(vec![
+        (Q40, vec![mode_reply(0x40, 0x01)]),
+        (SET41_TRANSPARENCY, ack),
+        (Q42, vec![mode_reply(0x42, 0x01)]),
+        (Q44, vec![mode_reply(0x44, 0x01)]),
+    ]);
+    let error = crate::anc::run(
+        &OpoConnection(fake.clone()),
+        Some(NoiseMode::Transparency),
+        LIMIT,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Backend);
+    assert!(
+        error
+            .context
+            .contains("acknowledged transparency but still report on")
+    );
+    let sets = written(&fake)
+        .iter()
+        .filter(|w| **w == h(SET41_TRANSPARENCY))
+        .count();
+    assert_eq!(sets, 1);
+}
+
+#[tokio::test]
+async fn anc_reports_rejections_and_unknown_modes_with_raw_bytes() {
+    let fake = anc_fake(vec![
+        (Q40, vec![mode_reply(0x40, 0x01)]),
+        (SET41_TRANSPARENCY, vec![h("aa 08 00 00 04 84 41 01 00 02")]),
+    ]);
+    let error = crate::anc::run(
+        &OpoConnection(fake),
+        Some(bluevia_opo::NoiseMode::Transparency),
+        LIMIT,
+    )
+    .await
+    .unwrap_err();
+    assert!(error.context.contains("status 0x02"), "{}", error.context);
+    assert!(
+        error
+            .context
+            .contains("raw reply: aa 08 00 00 04 84 41 01 00 02")
+    );
+
+    let fake = anc_fake(vec![(Q40, vec![mode_reply(0x40, 0x08)])]);
+    let report = crate::anc::run(&OpoConnection(fake), None, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(report.mode.mode, None);
+    assert_eq!(report.mode.describe(), "unknown (0x08)");
+
+    let error = crate::anc::run(&TestConnection::new(vec![]), None, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+}
+
+#[tokio::test(start_paused = true)]
+async fn anc_renders_text_and_json() {
+    use bluevia_opo::NoiseMode;
+    let fake = anc_fake(vec![
+        (Q40, vec![mode_reply(0x40, 0x01)]),
+        (SET41_TRANSPARENCY, vec![h("aa 08 00 00 04 84 41 01 00 00")]),
+        (Q42, vec![mode_reply(0x42, 0x10)]),
+    ]);
+    let report = crate::anc::run(&OpoConnection(fake), Some(NoiseMode::Transparency), LIMIT)
+        .await
+        .unwrap();
+    let outcome = Outcome::Anc {
+        device: Box::new(advertised("dev").advertisement),
+        report,
+        cleanup_error: None,
+    };
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Text, "bluest", &outcome).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "Device   dev\nNoise    transparency (was on)\n"
+    );
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "bluest", &outcome).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["mode"], "transparency");
+    assert_eq!(json["reported"], 0x10);
+    assert_eq!(json["previous"]["mode"], "on");
+    assert_eq!(json["requested"], "transparency");
+    assert_eq!(json["changed"], true);
+}
+
+#[test]
+fn parses_anc_options() {
+    use bluevia_opo::NoiseMode;
+    assert!(matches!(
+        run_options(&["anc", "dev"]).command,
+        Command::Anc { id, mode: None, .. } if id.0 == "dev"
+    ));
+    for (word, expected) in [
+        ("on", NoiseMode::On),
+        ("off", NoiseMode::Off),
+        ("transparency", NoiseMode::Transparency),
+    ] {
+        assert!(matches!(
+            run_options(&["anc", "dev", word]).command,
+            Command::Anc { mode: Some(m), .. } if m == expected
+        ));
+    }
+    for args in [
+        vec!["anc"],
+        vec!["anc", "dev", "loud"],
+        vec!["anc", "dev", "on", "extra"],
+        vec!["anc", "dev", "--format", "ndjson"],
+        vec!["anc", "dev", "--read-all"],
+        vec!["--replay", "x.json", "anc", "dev"],
+        vec!["battery", "dev", "on"],
+    ] {
+        assert!(parse_args(&args).is_err(), "accepted {args:?}");
+    }
+    assert!(matches!(
+        parse_args(&["help", "anc"]),
+        Ok(Parsed::Help(t)) if t.help().contains("transparency")
+    ));
+}

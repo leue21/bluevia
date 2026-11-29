@@ -1,6 +1,7 @@
 //! Command-line parsing and help text. No I/O.
 
 use bluevia_core::{DeviceId, ScanFilter, Uuid, WriteMode};
+use bluevia_opo::NoiseMode;
 use std::{path::PathBuf, time::Duration};
 
 const MAX_OPERATION: Duration = Duration::from_secs(300);
@@ -29,6 +30,7 @@ pub enum Topic {
     Write,
     Exchange,
     Battery,
+    Anc,
 }
 
 /// A characteristic addressed by type. Matches must be unique on the device.
@@ -85,6 +87,12 @@ pub enum Command {
         id: DeviceId,
         session: Session,
     },
+    Anc {
+        id: DeviceId,
+        session: Session,
+        /// `None` reads the mode without changing it.
+        mode: Option<NoiseMode>,
+    },
 }
 
 /// Where devices come from.
@@ -126,6 +134,7 @@ impl Topic {
             Self::Write => "bluevia help write",
             Self::Exchange => "bluevia help exchange",
             Self::Battery => "bluevia help battery",
+            Self::Anc => "bluevia help anc",
         }
     }
 
@@ -139,6 +148,7 @@ impl Topic {
             Self::Write => WRITE_HELP,
             Self::Exchange => EXCHANGE_HELP,
             Self::Battery => BATTERY_HELP,
+            Self::Anc => ANC_HELP,
         }
     }
 
@@ -152,6 +162,7 @@ impl Topic {
             Self::Write => "write",
             Self::Exchange => "exchange",
             Self::Battery => "battery",
+            Self::Anc => "anc",
         }
     }
 
@@ -164,6 +175,7 @@ impl Topic {
             "write" => Some(Self::Write),
             "exchange" => Some(Self::Exchange),
             "battery" => Some(Self::Battery),
+            "anc" => Some(Self::Anc),
             _ => None,
         }
     }
@@ -186,7 +198,7 @@ impl Topic {
                     || matches!(flag, "--service" | "--characteristic" | "--hex" | "--mode")
             }
             Self::Exchange => SESSION.contains(&flag) || matches!(flag, "--script" | "--dry-run"),
-            Self::Battery => SESSION.contains(&flag),
+            Self::Battery | Self::Anc => SESSION.contains(&flag),
             Self::General => false,
         }
     }
@@ -212,6 +224,7 @@ Commands:
   write      Write bytes to one characteristic
   exchange   Run a scripted subscribe/write sequence over one connection
   battery    Show battery levels (OPO protocol or Battery Service)
+  anc        Show or set noise control (OPO protocol)
   help       Show help for a command
 
 Global options:
@@ -374,6 +387,28 @@ Examples:
       --hex '01 02 ff' --mode with-response
   bluevia --format json write '<device-id>' --service <uuid> \\
       --characteristic <uuid> --hex 00 --mode without-response
+";
+
+const ANC_HELP: &str = "\
+Usage: bluevia anc DEVICE_ID [on|off|transparency] [--discovery-timeout D] [--timeout D]
+
+Without a mode, show the current noise-control mode. With a mode, set it and
+confirm it by reading it back. Needs the OPO protocol (service
+0000079a-d102-11e1-9b23-00025b00a5a5), used by some OnePlus/OPPO earbuds;
+observed on OnePlus Nord Buds 4. No pairing or token is needed there.
+
+Over one connection: HELLO, then a mode query. Setting sends one set command
+only if the mode differs, waits 1s and queries again (once more after 2s if the
+buds do not report the new mode yet). Success requires the buds to report the
+requested mode; an acknowledgement alone is not enough. Frames are never
+repeated otherwise. Unavailable with --replay.
+
+Modes: on (noise cancelling), transparency, off.
+
+Examples:
+  bluevia anc '<device-id>'
+  bluevia anc '<device-id>' transparency
+  bluevia --format json anc '<device-id>' off
 ";
 
 const BATTERY_HELP: &str = "\
@@ -617,7 +652,9 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
         (false, true) => Source::Native,
         (false, false) => Source::Replay(raw.replay.clone()),
     };
-    if matches!(topic, Topic::Write | Topic::Exchange) && matches!(source, Source::Replay(_)) {
+    if matches!(topic, Topic::Write | Topic::Exchange | Topic::Anc)
+        && matches!(source, Source::Replay(_))
+    {
         return Err(usage(format!(
             "{} is unavailable with --replay: a recording cannot receive commands",
             topic.name()
@@ -632,6 +669,23 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
         };
         return Err(usage(format!("{name} supports --format {supported}")));
     }
+    let mut noise_mode = None;
+    let rest = match (topic, rest) {
+        (Topic::Anc, [id, mode]) => {
+            noise_mode = Some(
+                NoiseMode::ALL
+                    .into_iter()
+                    .find(|m| m.name() == mode.as_str())
+                    .ok_or_else(|| {
+                        usage(format!(
+                            "unknown noise mode {mode}; expected on, off or transparency"
+                        ))
+                    })?,
+            );
+            std::slice::from_ref(id)
+        }
+        _ => rest,
+    };
     let id = match (topic, rest) {
         (Topic::Scan, []) => None,
         (Topic::Scan, [extra, ..]) => {
@@ -704,6 +758,11 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
             })?,
         },
         (Topic::Battery, Some(id)) => Command::Battery { id, session },
+        (Topic::Anc, Some(id)) => Command::Anc {
+            id,
+            session,
+            mode: noise_mode,
+        },
         (Topic::Exchange, Some(id)) => Command::Exchange {
             id,
             session,

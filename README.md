@@ -35,6 +35,10 @@ cargo run -p bluevia-cli -- write '<device-id>' --service <uuid> --characteristi
 # Battery levels: OPO protocol (some OnePlus/OPPO earbuds) or Battery Service 180f.
 cargo run -p bluevia-cli -- battery '<device-id>'
 
+# Noise control (OPO protocol): show, or set and confirm by reading back.
+cargo run -p bluevia-cli -- anc '<device-id>'
+cargo run -p bluevia-cli -- anc '<device-id>' transparency
+
 # Several steps on ONE connection (handshakes need this): preview, then run.
 cargo run -p bluevia-cli -- exchange '<device-id>' --script captures/hello.txt --dry-run
 cargo run -p bluevia-cli -- --format ndjson exchange '<device-id>' --script captures/hello.txt
@@ -112,6 +116,7 @@ cargo run -p bluevia-cli --no-default-features -- --mock scan
 | Device | Feature | Transport | Evidence |
 | --- | --- | --- | --- |
 | OnePlus Nord Buds 4 | `battery` (left, right, case, charging) | BLE, OPO service `0000079a-…`, no pairing | Hardware: HELLO and battery query answered, buds out of and inside the open case; captures in the gitignored `captures/` |
+| OnePlus Nord Buds 4 | `anc` (on, transparency, off) | same, no token | Frames captured from HeyMelody on iOS; bluevia set transparency and on over BLE and read both back |
 
 The OPO frame layout and command bytes come from a public write-up for the
 OnePlus Nord Buds 3 Pro; only the frames listed above have been sent to real
@@ -125,8 +130,11 @@ both inside the open case, and only the left bud inside:
 - A level byte's top bit means charging, per bud: `0xe4` (charging, 100 %) while
   that bud is in the case, `0x64` (100 %) while it is out.
 
-No settings commands are implemented: changing a setting needs
-an authentication step whose token is unknown for this model. Unparsable
+Noise control: the mode is set with `01` on, `02` transparency, `04` off, and
+reported with `01` on, `10` transparency, `04` off. Off has been sent and
+acknowledged over BLE, but its read-back value comes only from HeyMelody's
+status events so far. HeyMelody also sends a REGISTER frame with a per-device
+token, but noise control worked without it. Unparsable
 replies are reported with their raw bytes.
 
 ## Offline replay

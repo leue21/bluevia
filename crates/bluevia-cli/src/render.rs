@@ -72,6 +72,23 @@ pub fn outcome(
                 };
                 writeln!(status, "Note: {note}")
             }
+            Outcome::Anc {
+                device,
+                report,
+                cleanup_error,
+            } => {
+                writeln!(out, "Device   {}", device.id.0)?;
+                let note = match (report.requested, report.previous, report.changed) {
+                    (Some(_), Some(previous), true) => format!(" (was {})", previous.describe()),
+                    (Some(_), _, false) => " (already set; not changed)".to_owned(),
+                    _ => String::new(),
+                };
+                writeln!(out, "Noise    {}{note}", report.mode.describe())?;
+                if let Some(error) = cleanup_error {
+                    writeln!(out, "\nDisconnect error: {}", error.message)?;
+                }
+                Ok(())
+            }
             Outcome::Battery {
                 device,
                 report,
@@ -139,6 +156,26 @@ pub fn outcome(
             "value": value,
             "cleanup_error": cleanup_error,
         }),
+        Outcome::Anc {
+            device,
+            report,
+            cleanup_error,
+        } => {
+            let reported = |r: crate::anc::Reported| json!({ "mode": r.mode.map(|m| m.name()), "reported": r.raw });
+            json!({
+                "schema_version": SCHEMA_VERSION,
+                "backend": backend,
+                "device": device,
+                "complete": cleanup_error.is_none(),
+                "protocol": "opo",
+                "requested": report.requested.map(|m| m.name()),
+                "previous": report.previous.map(reported),
+                "mode": report.mode.mode.map(|m| m.name()),
+                "reported": report.mode.raw,
+                "changed": report.changed,
+                "cleanup_error": cleanup_error,
+            })
+        }
         Outcome::Battery {
             device,
             report,

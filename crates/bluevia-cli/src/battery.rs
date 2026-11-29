@@ -1,13 +1,12 @@
 //! Battery levels: the OPO protocol when the device has it, else the standard Battery Service.
 
-use crate::args::{Target, format_duration};
-use crate::commands::{bounded, check_write_mode, select, write_once};
+use crate::args::Target;
+use crate::commands::{bounded, select};
+use crate::opo_link::{OpoLink, has_service};
 use crate::render::hex;
 use bluevia_core::*;
 use bluevia_opo as opo;
-use futures_util::StreamExt;
 use std::time::Duration;
-use tokio::time::{Instant, timeout_at};
 
 const BATTERY_SERVICE: Uuid = Uuid::from_u128(0x0000180f_0000_1000_8000_00805f9b34fb);
 const BATTERY_LEVEL: Uuid = Uuid::from_u128(0x00002a19_0000_1000_8000_00805f9b34fb);
@@ -54,8 +53,7 @@ pub async fn query(
     limit: Duration,
 ) -> Result<BatteryReport> {
     let services = bounded(limit, "service discovery", connection.services()).await?;
-    let opo_service = Uuid::from_u128(opo::SERVICE);
-    if services.iter().any(|s| s.uuid == opo_service) {
+    if has_service(&services) {
         if !allow_writes {
             return Err(Error::new(
                 ErrorKind::Unsupported,
@@ -109,46 +107,16 @@ async fn query_battery_service(services: &[Service<'_>], limit: Duration) -> Res
 }
 
 async fn query_opo(services: &[Service<'_>], limit: Duration) -> Result<BatteryReport> {
-    let service = Uuid::from_u128(opo::SERVICE);
-    let command_target = Target {
-        service,
-        characteristic: Uuid::from_u128(opo::COMMAND),
-    };
-    let command = select(services, command_target)?;
-    check_write_mode(command, command_target, WriteMode::WithoutResponse)?;
-    let response = select(
-        services,
-        Target {
-            service,
-            characteristic: Uuid::from_u128(opo::RESPONSE),
-        },
-    )?;
-    // Subscribe before writing so no reply can be missed; dropping `replies` unsubscribes.
-    let mut replies = bounded(limit, "subscribe", response.subscribe()).await?;
-    write_once(command, &opo::HELLO, WriteMode::WithoutResponse, limit).await?;
-    await_reply(
-        &mut replies,
-        opo::CATEGORY_SYSTEM,
-        opo::HELLO_SEQUENCE,
-        "HELLO",
-        limit,
-    )
-    .await?;
-    write_once(
-        command,
-        &opo::battery_query(),
-        WriteMode::WithoutResponse,
-        limit,
-    )
-    .await?;
-    let (frame, raw) = await_reply(
-        &mut replies,
-        opo::CATEGORY_BATTERY,
-        opo::BATTERY_SEQUENCE,
-        "battery",
-        limit,
-    )
-    .await?;
+    let mut link = OpoLink::open(services, limit).await?;
+    let (frame, raw) = link
+        .request(
+            &opo::battery_query(),
+            opo::CATEGORY_BATTERY,
+            opo::COMMAND_REPLY,
+            opo::BATTERY_SEQUENCE,
+            "battery",
+        )
+        .await?;
     let levels = opo::parse_battery(&frame.payload).map_err(|error| {
         Error::new(
             ErrorKind::Backend,
@@ -168,39 +136,4 @@ async fn query_opo(services: &[Service<'_>], limit: Duration) -> Result<BatteryR
             .collect(),
         raw,
     })
-}
-
-/// Waits for the reply to the query with `category` and `sequence`, skipping anything else.
-async fn await_reply(
-    replies: &mut Events<'_, Vec<u8>>,
-    category: u8,
-    sequence: u8,
-    what: &str,
-    limit: Duration,
-) -> Result<(opo::Frame, Vec<u8>)> {
-    let deadline = Instant::now() + limit;
-    loop {
-        match timeout_at(deadline, replies.next()).await {
-            Ok(Some(Ok(bytes))) => {
-                if let Ok(frame) = opo::Frame::decode(&bytes)
-                    && frame.answers(category, sequence)
-                {
-                    return Ok((frame, bytes));
-                }
-            }
-            Ok(Some(Err(error))) => return Err(error),
-            Ok(None) => {
-                return Err(Error::new(
-                    ErrorKind::Disconnected,
-                    format!("reply stream ended before the {what} reply"),
-                ));
-            }
-            Err(_) => {
-                return Err(Error::new(
-                    ErrorKind::Timeout,
-                    format!("no {what} reply within {}", format_duration(limit)),
-                ));
-            }
-        }
-    }
 }

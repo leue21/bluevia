@@ -35,6 +35,11 @@ pub enum Outcome {
         report: crate::battery::BatteryReport,
         cleanup_error: Option<ErrorReport>,
     },
+    Anc {
+        device: Box<Advertisement>,
+        report: crate::anc::AncReport,
+        cleanup_error: Option<ErrorReport>,
+    },
 }
 
 impl Outcome {
@@ -44,7 +49,8 @@ impl Outcome {
             Self::Inspect { report, .. } => report.complete(),
             Self::Read { cleanup_error, .. }
             | Self::Write { cleanup_error, .. }
-            | Self::Battery { cleanup_error, .. } => cleanup_error.is_none(),
+            | Self::Battery { cleanup_error, .. }
+            | Self::Anc { cleanup_error, .. } => cleanup_error.is_none(),
         }
     }
 }
@@ -165,6 +171,23 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
             let cleanup = connected.disconnect(session.timeout).await;
             match result {
                 Ok(report) => Ok(Outcome::Battery {
+                    device: Box::new(connected.advertisement),
+                    report,
+                    cleanup_error: cleanup.as_ref().err().map(ErrorReport::from),
+                }),
+                Err(error) => Err(Failure {
+                    error,
+                    cleanup_error: cleanup.err(),
+                }),
+            }
+        }
+        Command::Anc { id, session, mode } => {
+            let mut connected = connect(source, &id, session).await?;
+            let result =
+                crate::anc::run(connected.connection.as_ref(), mode, session.timeout).await;
+            let cleanup = connected.disconnect(session.timeout).await;
+            match result {
+                Ok(report) => Ok(Outcome::Anc {
                     device: Box::new(connected.advertisement),
                     report,
                     cleanup_error: cleanup.as_ref().err().map(ErrorReport::from),

@@ -140,7 +140,12 @@ impl Frame {
 
     /// Whether this is the reply to a query sent with `category` and `sequence`.
     pub fn answers(&self, category: u8, sequence: u8) -> bool {
-        self.category == category && self.command == COMMAND_REPLY && self.sequence == sequence
+        self.is_reply(category, COMMAND_REPLY, sequence)
+    }
+
+    /// Whether this frame has the given category, reply command and echoed sequence.
+    pub fn is_reply(&self, category: u8, command: u8, sequence: u8) -> bool {
+        self.category == category && self.command == command && self.sequence == sequence
     }
 }
 
@@ -426,5 +431,206 @@ mod tests {
             charging: false,
         };
         assert_eq!(unknown.name(), None);
+    }
+}
+
+// --- Noise control -------------------------------------------------------------------------
+//
+// Frames below were captured from the HeyMelody iOS app driving Nord Buds 4, then sent by
+// bluevia over BLE and answered by the same buds (with these sequence numbers).
+
+pub const CATEGORY_NOISE_CONTROL: u8 = 0x04;
+pub const CATEGORY_SETTINGS: u8 = 0x0c;
+pub const COMMAND_SET: u8 = 0x04;
+pub const COMMAND_SET_REPLY: u8 = 0x84;
+/// Sequence numbers of the hardware-verified noise-control exchange.
+pub const NOISE_QUERY_SEQUENCE: u8 = 0x40;
+pub const NOISE_SET_SEQUENCE: u8 = 0x41;
+pub const NOISE_VERIFY_SEQUENCE: u8 = 0x42;
+pub const NOISE_VERIFY_AGAIN_SEQUENCE: u8 = 0x44;
+
+/// Selector of the settings query that returns the noise mode (*observed*: the reply's
+/// value tracks every mode change).
+const NOISE_SETTING: [u8; 2] = [0x01, 0x01];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoiseMode {
+    On,
+    Transparency,
+    Off,
+}
+
+impl NoiseMode {
+    pub const ALL: [Self; 3] = [Self::On, Self::Transparency, Self::Off];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Transparency => "transparency",
+            Self::Off => "off",
+        }
+    }
+
+    /// Byte sent to set this mode (*observed* in HeyMelody traffic).
+    pub fn set_byte(self) -> u8 {
+        match self {
+            Self::On => 0x01,
+            Self::Transparency => 0x02,
+            Self::Off => 0x04,
+        }
+    }
+
+    /// Mode for a byte the buds report. Transparency is set with `0x02` but reported as
+    /// `0x10` (*observed*); `0x04` for off was seen in HeyMelody's status events but not
+    /// yet read back by bluevia.
+    pub fn from_reported(byte: u8) -> Option<Self> {
+        match byte {
+            0x01 => Some(Self::On),
+            0x10 => Some(Self::Transparency),
+            0x04 => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
+/// `aa 09 00 00 0c 01 SEQ 02 00 01 01`
+pub fn noise_mode_query(sequence: u8) -> Vec<u8> {
+    Frame {
+        category: CATEGORY_SETTINGS,
+        command: COMMAND_QUERY,
+        sequence,
+        payload: NOISE_SETTING.to_vec(),
+    }
+    .encode()
+    .expect("a two-byte payload always fits")
+}
+
+/// `aa 0a 00 00 04 04 SEQ 03 00 01 01 MODE`
+pub fn noise_mode_set(mode: NoiseMode, sequence: u8) -> Vec<u8> {
+    Frame {
+        category: CATEGORY_NOISE_CONTROL,
+        command: COMMAND_SET,
+        sequence,
+        payload: vec![0x01, 0x01, mode.set_byte()],
+    }
+    .encode()
+    .expect("a three-byte payload always fits")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoiseError {
+    /// The reply payload does not have the observed layout.
+    Malformed(Vec<u8>),
+    Status(u8),
+}
+
+impl fmt::Display for NoiseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Malformed(payload) => {
+                write!(f, "unexpected noise-control reply payload {payload:02x?}")
+            }
+            Self::Status(status) => {
+                write!(f, "buds rejected the request with status {status:#04x}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for NoiseError {}
+
+/// Reported mode byte from a settings-query reply payload: `00 01 01 MODE`.
+pub fn parse_noise_mode(payload: &[u8]) -> Result<u8, NoiseError> {
+    match payload {
+        [0x00, 0x01, 0x01, mode] => Ok(*mode),
+        [status, ..] if *status != 0 => Err(NoiseError::Status(*status)),
+        _ => Err(NoiseError::Malformed(payload.to_vec())),
+    }
+}
+
+/// Acknowledgement of a set: payload `00` on success (*observed*).
+pub fn parse_set_reply(payload: &[u8]) -> Result<(), NoiseError> {
+    match payload {
+        [0x00] => Ok(()),
+        [status] => Err(NoiseError::Status(*status)),
+        _ => Err(NoiseError::Malformed(payload.to_vec())),
+    }
+}
+
+#[cfg(test)]
+mod noise_tests {
+    use super::*;
+
+    fn hex(text: &str) -> Vec<u8> {
+        text.split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn frames_match_the_bytes_verified_on_hardware() {
+        assert_eq!(
+            noise_mode_query(NOISE_QUERY_SEQUENCE),
+            hex("aa 09 00 00 0c 01 40 02 00 01 01")
+        );
+        assert_eq!(
+            noise_mode_set(NoiseMode::Transparency, NOISE_SET_SEQUENCE),
+            hex("aa 0a 00 00 04 04 41 03 00 01 01 02")
+        );
+        assert_eq!(
+            noise_mode_set(NoiseMode::On, 0x43),
+            hex("aa 0a 00 00 04 04 43 03 00 01 01 01")
+        );
+        // Captured from HeyMelody: off with its own sequence number.
+        assert_eq!(
+            noise_mode_set(NoiseMode::Off, 0xc1),
+            hex("aa 0a 00 00 04 04 c1 03 00 01 01 04")
+        );
+    }
+
+    #[test]
+    fn parses_captured_replies() {
+        let query = Frame::decode(&hex("aa 0b 00 00 0c 81 42 04 00 00 01 01 10")).unwrap();
+        assert!(query.is_reply(CATEGORY_SETTINGS, COMMAND_REPLY, 0x42));
+        let mode = parse_noise_mode(&query.payload).unwrap();
+        assert_eq!(
+            NoiseMode::from_reported(mode),
+            Some(NoiseMode::Transparency)
+        );
+
+        let ack = Frame::decode(&hex("aa 08 00 00 04 84 41 01 00 00")).unwrap();
+        assert!(ack.is_reply(
+            CATEGORY_NOISE_CONTROL,
+            COMMAND_SET_REPLY,
+            NOISE_SET_SEQUENCE
+        ));
+        assert_eq!(parse_set_reply(&ack.payload), Ok(()));
+    }
+
+    #[test]
+    fn set_and_reported_bytes_differ_only_for_transparency() {
+        for mode in NoiseMode::ALL {
+            let reported = if mode == NoiseMode::Transparency {
+                0x10
+            } else {
+                mode.set_byte()
+            };
+            assert_eq!(NoiseMode::from_reported(reported), Some(mode));
+        }
+        assert_eq!(NoiseMode::from_reported(0x02), None);
+    }
+
+    #[test]
+    fn rejects_unexpected_replies() {
+        assert_eq!(parse_noise_mode(&[0x05]), Err(NoiseError::Status(5)));
+        assert!(matches!(
+            parse_noise_mode(&[0x00, 0x02, 0x03, 0x06]),
+            Err(NoiseError::Malformed(_))
+        ));
+        assert_eq!(parse_set_reply(&[0x01]), Err(NoiseError::Status(1)));
+        assert!(matches!(
+            parse_set_reply(&[]),
+            Err(NoiseError::Malformed(_))
+        ));
     }
 }
