@@ -386,9 +386,10 @@ device offers:
                     OnePlus/OPPO earbuds. Sends two query frames (HELLO, then a
                     battery query) without response and waits for the reply to
                     each; no settings are changed. Observed on OnePlus Nord
-                    Buds 4. Components 1/2/3 are inferred to be left/right/case;
-                    the case may report 0% while the buds are out of it. A set
-                    top bit in a level is shown as (charging), also inferred.
+                    Buds 4: components 1/2 are the buds and 3 the case. The
+                    case reports 0% while the buds are out of it, meaning
+                    unknown. A set top bit is shown as (charging). Which bud is
+                    left is taken from another model's write-up.
   Battery Service   Standard service 180f: reads Battery Level (2a19).
 
 Frames are sent once and never retried; --timeout bounds each step, including

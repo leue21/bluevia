@@ -111,15 +111,23 @@ cargo run -p bluevia-cli --no-default-features -- --mock scan
 
 | Device | Feature | Transport | Evidence |
 | --- | --- | --- | --- |
-| OnePlus Nord Buds 4 | `battery` (left, right, case) | BLE, OPO service `0000079a-…`, no pairing | Hardware: HELLO and battery query answered; captures in the gitignored `captures/` |
+| OnePlus Nord Buds 4 | `battery` (left, right, case, charging) | BLE, OPO service `0000079a-…`, no pairing | Hardware: HELLO and battery query answered, buds out of and inside the open case; captures in the gitignored `captures/` |
 
 The OPO frame layout and command bytes come from a public write-up for the
 OnePlus Nord Buds 3 Pro; only the frames listed above have been sent to real
-hardware. Component names (left/right/case) are inferred from one reply. No
-settings commands are implemented: changing a setting needs an authentication
-step whose token is unknown for this model. A level byte's top bit is read as
-"charging" (`0xe4` = charging, 100 %), inferred from one reply while the buds
-sat in their case. Unparsable replies are reported with their raw bytes.
+hardware. Observed on Nord Buds 4, from replies with the buds out of and inside
+the open case:
+
+- Components 1 and 2 are the buds, component 3 is the case. The case reports a
+  real level only while the buds are in it; its `0 %` while they are out means
+  unknown, not empty.
+- A level byte's top bit means charging: `0xe4` (charging, 100 %) for both buds
+  in the case, `0x64` (100 %) out of it.
+
+Still inferred: which of components 1 and 2 is the left bud (from the Nord Buds
+3 Pro write-up). No settings commands are implemented: changing a setting needs
+an authentication step whose token is unknown for this model. Unparsable
+replies are reported with their raw bytes.
 
 ## Offline replay
 

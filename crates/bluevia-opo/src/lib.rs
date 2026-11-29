@@ -1,9 +1,10 @@
 //! OPO control protocol framing used by some OnePlus/OPPO earbuds. Pure byte logic: no I/O.
 //!
 //! Evidence, so far: the frame layout and command bytes follow a public write-up for the
-//! OnePlus Nord Buds 3 Pro. Replies decoded here were observed on OnePlus Nord Buds 4
-//! (two HELLO replies and one battery reply). Field meanings marked *inferred* rest on
-//! those few observations only.
+//! OnePlus Nord Buds 3 Pro. Replies decoded here were observed on OnePlus Nord Buds 4:
+//! identical HELLO replies on separate connections, and battery replies with the buds out
+//! of their case and inside the open case. Meanings marked *observed* are backed by those
+//! replies; meanings marked *inferred* are not yet.
 //!
 //! Frame, as observed:
 //!
@@ -149,13 +150,18 @@ pub fn battery_query() -> Vec<u8> {
         .expect("an empty payload always fits")
 }
 
-/// One battery entry. Component IDs 1, 2 and 3 are *inferred* to be left, right and case.
+/// One battery entry.
+///
+/// Components, Nord Buds 4: 1 and 2 are the earbuds and 3 is the case (*observed*: only 1
+/// and 2 report charging in the case, and 3 reports a real level only while the buds are
+/// in it, `0` while they are out, which means unknown, not empty). Which of 1 and 2 is
+/// left is taken from the Nord Buds 3 Pro write-up (*inferred*).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BatteryLevel {
     pub component: u8,
     pub percent: u8,
-    /// Bit 7 of the level byte, *inferred* to mean charging: observed as `0xe4` (bit 7 plus
-    /// 100) on Nord Buds 4 sitting in their case, versus `0x64` while out of it.
+    /// Bit 7 of the level byte (*observed*): set on both buds inside the case (`0xe4`, i.e.
+    /// charging at 100 %), clear on both while out of it (`0x64`).
     pub charging: bool,
 }
 
@@ -283,6 +289,30 @@ mod tests {
                 (Some("left"), 100, false),
                 (Some("right"), 100, false),
                 (Some("case"), 0, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn decodes_the_in_case_battery_reply() {
+        // Captured from Nord Buds 4 inside the open case.
+        let reply = [
+            0xaa, 0x0f, 0x00, 0x00, 0x06, 0x81, 0x25, 0x08, 0x00, 0x00, 0x03, 0x01, 0xe4, 0x02,
+            0xe4, 0x03, 0x3c,
+        ];
+        let frame = Frame::decode(&reply).unwrap();
+        assert!(frame.answers(CATEGORY_BATTERY, BATTERY_SEQUENCE));
+        let levels: Vec<_> = parse_battery(&frame.payload)
+            .unwrap()
+            .iter()
+            .map(|l| (l.name(), l.percent, l.charging))
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                (Some("left"), 100, true),
+                (Some("right"), 100, true),
+                (Some("case"), 60, false)
             ]
         );
     }
