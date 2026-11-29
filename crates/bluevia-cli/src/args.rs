@@ -403,7 +403,7 @@ const GESTURES_HELP: &str = "\
 Usage: bluevia gestures DEVICE_ID [--discovery-timeout D] [--timeout D]
 
 Show which action each tap gesture triggers, per bud and per context (not in a
-call, in a call). Read only: over one connection it sends HELLO and one gesture
+call, in a call). Read only: over one connection it sends the capability query and one gesture
 query, and changes nothing. Needs the OPO protocol (service
 0000079a-d102-11e1-9b23-00025b00a5a5); names match HeyMelody for OnePlus Nord
 Buds 4. Codes without a known name are shown as raw bytes. Unavailable with
@@ -422,7 +422,7 @@ confirm it by reading it back. Needs the OPO protocol (service
 0000079a-d102-11e1-9b23-00025b00a5a5), used by some OnePlus/OPPO earbuds;
 observed on OnePlus Nord Buds 4. No pairing or token is needed there.
 
-Over one connection: HELLO, then a mode query. Setting sends one set command
+Over one connection: the capability query, then a mode query. Setting sends one set command
 only if the mode differs, waits 1s and queries again (once more after 2s if the
 buds do not report the new mode yet). Success requires the buds to report the
 requested mode; an acknowledgement alone is not enough. Frames are never
@@ -443,7 +443,7 @@ Connect, query battery levels, then disconnect. The source depends on what the
 device offers:
 
   OPO protocol      Service 0000079a-d102-11e1-9b23-00025b00a5a5, used by some
-                    OnePlus/OPPO earbuds. Sends two query frames (HELLO, then a
+                    OnePlus/OPPO earbuds. Sends two query frames (capabilities, then a
                     battery query) without response and waits for the reply to
                     each; no settings are changed. Observed on OnePlus Nord
                     Buds 4: components 1/2/3 are left/right/case. The case

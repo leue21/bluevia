@@ -39,6 +39,7 @@ fn advertisement(item: &bluest::AdvertisingDevice) -> Advertisement {
             .collect(),
         service_data: item.adv_data.service_data.clone().into_iter().collect(),
         connectable: item.adv_data.is_connectable,
+        system_connected: false,
     }
 }
 
@@ -75,6 +76,42 @@ impl Adapter for BluestAdapter {
                 std::future::ready(result)
             });
             Ok(Box::pin(events) as Events<'a, DiscoveredDevice>)
+        })
+    }
+
+    fn connected<'a>(&'a self, services: &'a [Uuid]) -> Operation<'a, Vec<DiscoveredDevice>> {
+        Box::pin(async move {
+            if services.is_empty() {
+                // CoreBluetooth requires at least one service to look up connections.
+                return Ok(Vec::new());
+            }
+            let devices = self
+                .native
+                .connected_devices_with_services(services)
+                .await
+                .map_err(|e| backend("list connected devices", e))?;
+            let mut found = Vec::with_capacity(devices.len());
+            for native in devices {
+                let advertisement = Advertisement {
+                    id: DeviceId(native.id().to_string()),
+                    name: native.name_async().await.ok(),
+                    rssi: None,
+                    services: Vec::new(),
+                    manufacturer_data: Default::default(),
+                    service_data: Default::default(),
+                    connectable: true,
+                    system_connected: true,
+                };
+                found.push(DiscoveredDevice {
+                    advertisement,
+                    device: Box::new(BluestDevice {
+                        native,
+                        adapter: self.native.clone(),
+                        connections: self.connections.clone(),
+                    }),
+                });
+            }
+            Ok(found)
         })
     }
 }

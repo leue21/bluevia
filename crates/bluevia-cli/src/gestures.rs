@@ -1,10 +1,10 @@
 //! Tap-gesture assignments over the OPO protocol (read only).
 
 use crate::commands::bounded;
-use crate::opo_link::{OpoLink, has_service};
-use crate::render::hex;
+use crate::opo_link::{self, has_service};
 use bluevia_core::*;
-use bluevia_opo::{self as opo, GestureBinding};
+use bluevia_opo::GestureBinding;
+use bluevia_opo::session::{Request, Response, Session};
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,21 +24,13 @@ pub async fn read(connection: &dyn Connection, limit: Duration) -> Result<Gestur
              which this device does not offer",
         ));
     }
-    let mut link = OpoLink::open(&services, limit).await?;
-    let (frame, raw) = link
-        .request(
-            &opo::gesture_query(),
-            opo::CATEGORY_GESTURES,
-            opo::COMMAND_REPLY,
-            opo::GESTURE_SEQUENCE,
-            "gesture",
-        )
-        .await?;
-    let bindings = opo::parse_gestures(&frame.payload).map_err(|error| {
-        Error::new(
+    let mut link = opo_link::open(&services, limit).await?;
+    let mut session = Session::new(limit);
+    match opo_link::run(&mut link, &mut session, Request::Gestures, limit).await? {
+        Response::Gestures { bindings, raw } => Ok(GestureReport { bindings, raw }),
+        other => Err(Error::new(
             ErrorKind::Backend,
-            format!("gesture reply: {error}; raw reply: {}", hex(&raw)),
-        )
-    })?;
-    Ok(GestureReport { bindings, raw })
+            format!("session returned an unexpected response: {other:?}"),
+        )),
+    }
 }

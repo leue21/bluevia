@@ -118,13 +118,19 @@ cargo run -p bluevia-cli --no-default-features -- --mock scan
 
 | Device | Feature | Transport | Evidence |
 | --- | --- | --- | --- |
-| OnePlus Nord Buds 4 | `battery` (left, right, case, charging) | BLE, OPO service `0000079a-…`, no pairing | Hardware: HELLO and battery query answered, buds out of and inside the open case; captures in the gitignored `captures/` |
+| OnePlus Nord Buds 4 | `battery` (left, right, case, charging) | BLE, OPO service `0000079a-…`, no pairing | Hardware: capability and battery queries answered, buds out of and inside the open case; captures in the gitignored `captures/` |
 | OnePlus Nord Buds 4 | `gestures` (read only) | same | Query and 24-entry reply captured from HeyMelody on iOS, matched against its gesture screen; not yet sent by bluevia |
 | OnePlus Nord Buds 4 | `anc` (on, transparency, off) | same, no token | Frames captured from HeyMelody on iOS; bluevia set all three modes over BLE and read each back |
 
-The OPO frame layout and command bytes come from a public write-up for the
-OnePlus Nord Buds 3 Pro; only the frames listed above have been sent to real
-hardware. Observed on Nord Buds 4, from replies with both buds out of the case,
+The OPO protocol is HeyMelody's: frames start with `aa`, a varint length and a
+fragment kind, and carry 16-bit commands (`0x0100` capabilities, `0x0106`
+battery, `0x0108` gestures, `0x010C` noise mode, `0x0404` set noise mode) whose
+replies set bit 15. The opening request is the capability query, whose reply is
+a status byte and a capability bitmap. `bluevia-opo` reassembles split and
+fragmented replies. These facts agree with PairFree's documentation
+(GPL-3.0, see [existing-code review](docs/existing-code-review.md)); bluevia
+implements them independently and includes none of its code or data. Only the
+frames listed above have been sent to real hardware. Observed on Nord Buds 4, from replies with both buds out of the case,
 both inside the open case, and only the left bud inside:
 
 - Component 1 is the left bud, 2 the right bud, 3 the case. With only the left

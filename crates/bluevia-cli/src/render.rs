@@ -692,7 +692,11 @@ fn scan_text(
         writeln!(out, "{:<width$}  {:>4}  {:<4}  NAME", "ID", "RSSI", "CONN")?;
         for device in devices {
             let rssi = device.rssi.map_or("-".into(), |rssi| rssi.to_string());
-            let connectable = if device.connectable { "yes" } else { "no" };
+            let connectable = match (device.system_connected, device.connectable) {
+                (true, _) => "held",
+                (false, true) => "yes",
+                (false, false) => "no",
+            };
             write!(
                 out,
                 "{:<width$}  {rssi:>4}  {connectable:<4}  {}",

@@ -95,12 +95,24 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
             timeout,
         } => {
             let adapter = open_adapter(source, timeout).await?;
-            let devices = scan(adapter.as_ref(), &filter, duration)
+            let mut devices: Vec<Advertisement> = scan(adapter.as_ref(), &filter, duration)
                 .await?
                 .into_iter()
                 .map(|device| device.advertisement)
-                .filter(|advertisement| name_matches(advertisement, name.as_deref()))
                 .collect();
+            let lookup = if filter.services.is_empty() {
+                connection_lookup_services()
+            } else {
+                filter.services.clone()
+            };
+            let held = bounded(
+                timeout,
+                "list connected devices",
+                adapter.connected(&lookup),
+            )
+            .await?;
+            merge_held(&mut devices, held);
+            devices.retain(|advertisement| name_matches(advertisement, name.as_deref()));
             Ok(Outcome::Scan { devices })
         }
         Command::Inspect {
@@ -436,11 +448,41 @@ pub async fn scan(
 }
 
 /// Scans until `id` advertises, then stops scanning by dropping the stream.
+/// Adds devices the OS holds to scan results: an advertising device is marked
+/// `system_connected`, a silent one is appended with what the OS knows about it.
+pub fn merge_held(devices: &mut Vec<Advertisement>, held: Vec<DiscoveredDevice>) {
+    for device in held {
+        match devices.iter_mut().find(|d| d.id == device.advertisement.id) {
+            Some(advertised) => advertised.system_connected = true,
+            None => devices.push(device.advertisement),
+        }
+    }
+}
+
+/// Services used to look up devices the OS is already connected to. CoreBluetooth needs at
+/// least one: GAP, GATT and Battery cover most peripherals; the OPO service covers the
+/// OnePlus/OPPO earbuds this tool supports.
+pub fn connection_lookup_services() -> Vec<Uuid> {
+    vec![
+        Uuid::from_u128(0x00001800_0000_1000_8000_00805f9b34fb),
+        Uuid::from_u128(0x00001801_0000_1000_8000_00805f9b34fb),
+        Uuid::from_u128(0x0000180f_0000_1000_8000_00805f9b34fb),
+        Uuid::from_u128(bluevia_opo::SERVICE),
+    ]
+}
+
+/// Returns the device with `id`: from the OS's existing connections first (devices held for
+/// audio may not advertise), otherwise from a scan that stops at the first match.
 pub async fn find_device(
     adapter: &dyn Adapter,
     id: &DeviceId,
     limit: Duration,
 ) -> Result<DiscoveredDevice> {
+    let lookup = connection_lookup_services();
+    let held = bounded(limit, "list connected devices", adapter.connected(&lookup)).await?;
+    if let Some(device) = held.into_iter().find(|d| d.advertisement.id == *id) {
+        return Ok(device);
+    }
     let deadline = Instant::now() + limit;
     let filter = ScanFilter::default();
     let mut stream = timeout_at(deadline, adapter.scan(&filter))

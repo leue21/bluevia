@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt, future::Future, pin::Pin};
 pub use uuid::Uuid;
 
+pub mod link;
 pub mod ownership;
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -24,6 +25,11 @@ pub struct Advertisement {
     pub manufacturer_data: BTreeMap<u16, Vec<u8>>,
     pub service_data: BTreeMap<Uuid, Vec<u8>>,
     pub connectable: bool,
+    /// Found through the operating system's existing connection (for example headphones
+    /// connected for audio) rather than an advertisement. RSSI and advertised data are then
+    /// absent. Defaults to false so older captures still load.
+    #[serde(default)]
+    pub system_connected: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -104,6 +110,14 @@ pub trait Adapter: Send + Sync {
     /// Dropping the stream stops scanning. Results may include repeated advertisements.
     /// Backends must apply the filter locally as OS filters can be advisory.
     fn scan<'a>(&'a self, filter: &'a ScanFilter) -> Operation<'a, Events<'a, DiscoveredDevice>>;
+
+    /// Devices the operating system is already connected to that offer any of `services`.
+    /// Such devices may not advertise at all while connected. Results are marked
+    /// `system_connected`. Backends without this capability return an empty list.
+    fn connected<'a>(&'a self, services: &'a [Uuid]) -> Operation<'a, Vec<DiscoveredDevice>> {
+        let _ = services;
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,17 +1,12 @@
-//! Noise control over the OPO protocol: read the mode, or set it and read it back.
+//! Noise control over the OPO protocol: read the mode, or set it and read it back. The flow
+//! (query, set only when different, timed read-backs) lives in `bluevia_opo::session`.
 
 use crate::commands::bounded;
-use crate::opo_link::{OpoLink, has_service};
-use crate::render::hex;
+use crate::opo_link::{self, has_service};
 use bluevia_core::*;
-use bluevia_opo::{self as opo, NoiseMode};
+use bluevia_opo::NoiseMode;
+use bluevia_opo::session::{Request, Response, Session, describe_reported};
 use std::time::Duration;
-use tokio::time::sleep;
-
-/// Pause between the set acknowledgement and the first read-back.
-pub const VERIFY_DELAY: Duration = Duration::from_secs(1);
-/// Extra pause before the single second read-back when the first does not match yet.
-pub const VERIFY_RETRY_DELAY: Duration = Duration::from_secs(2);
 
 /// A mode as reported by the buds: the raw byte and its meaning when known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,10 +24,7 @@ impl Reported {
     }
 
     pub fn describe(self) -> String {
-        match self.mode {
-            Some(mode) => mode.name().to_owned(),
-            None => format!("unknown ({:#04x})", self.raw),
-        }
+        describe_reported(self.raw)
     }
 }
 
@@ -62,78 +54,36 @@ pub async fn run(
              which this device does not offer",
         ));
     }
-    let mut link = OpoLink::open(&services, limit).await?;
-    let current = query(&mut link, opo::NOISE_QUERY_SEQUENCE).await?;
-    let Some(target) = requested else {
-        return Ok(AncReport {
+    let mut link = opo_link::open(&services, limit).await?;
+    let mut session = Session::new(limit);
+    let request = match requested {
+        Some(mode) => Request::SetNoise(mode),
+        None => Request::ReadNoise,
+    };
+    match opo_link::run(&mut link, &mut session, request, limit).await? {
+        Response::Noise { reported } => Ok(AncReport {
             requested: None,
             previous: None,
-            mode: current,
+            mode: Reported::new(reported),
             changed: false,
-        });
-    };
-    if current.mode == Some(target) {
-        return Ok(AncReport {
-            requested: Some(target),
-            previous: Some(current),
-            mode: current,
-            changed: false,
-        });
+        }),
+        Response::NoiseSet {
+            previous,
+            current,
+            changed,
+        } => Ok(AncReport {
+            requested,
+            previous: Some(Reported::new(previous)),
+            mode: Reported::new(current),
+            changed,
+        }),
+        other => Err(unexpected(&other)),
     }
-    let (ack, raw) = link
-        .request(
-            &opo::noise_mode_set(target, opo::NOISE_SET_SEQUENCE),
-            opo::CATEGORY_NOISE_CONTROL,
-            opo::COMMAND_SET_REPLY,
-            opo::NOISE_SET_SEQUENCE,
-            "set noise mode",
-        )
-        .await?;
-    opo::parse_set_reply(&ack.payload).map_err(|error| {
-        Error::new(
-            ErrorKind::Backend,
-            format!("set noise mode: {error}; raw reply: {}", hex(&raw)),
-        )
-    })?;
-    sleep(VERIFY_DELAY).await;
-    let mut after = query(&mut link, opo::NOISE_VERIFY_SEQUENCE).await?;
-    if after.mode != Some(target) {
-        sleep(VERIFY_RETRY_DELAY).await;
-        after = query(&mut link, opo::NOISE_VERIFY_AGAIN_SEQUENCE).await?;
-    }
-    if after.mode != Some(target) {
-        return Err(Error::new(
-            ErrorKind::Backend,
-            format!(
-                "buds acknowledged {} but still report {}",
-                target.name(),
-                after.describe()
-            ),
-        ));
-    }
-    Ok(AncReport {
-        requested: Some(target),
-        previous: Some(current),
-        mode: after,
-        changed: true,
-    })
 }
 
-async fn query(link: &mut OpoLink<'_>, sequence: u8) -> Result<Reported> {
-    let (frame, raw) = link
-        .request(
-            &opo::noise_mode_query(sequence),
-            opo::CATEGORY_SETTINGS,
-            opo::COMMAND_REPLY,
-            sequence,
-            "noise mode",
-        )
-        .await?;
-    let byte = opo::parse_noise_mode(&frame.payload).map_err(|error| {
-        Error::new(
-            ErrorKind::Backend,
-            format!("noise mode reply: {error}; raw reply: {}", hex(&raw)),
-        )
-    })?;
-    Ok(Reported::new(byte))
+fn unexpected(response: &Response) -> Error {
+    Error::new(
+        ErrorKind::Backend,
+        format!("session returned an unexpected response: {response:?}"),
+    )
 }

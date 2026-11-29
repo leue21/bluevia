@@ -1,0 +1,565 @@
+//! An OPO session as a sans-IO state machine: bytes and time in, actions out.
+//!
+//! The caller owns the transport and the clock. It passes a request, every received chunk
+//! and every wake-up time it was asked for, and executes the returned actions. Time is the
+//! duration since the caller's chosen start. One request runs at a time; the first one also
+//! sends the opening capability query.
+//!
+//! The frames and timing reproduce the exchanges verified on OnePlus Nord Buds 4: the
+//! capability query, then the request's frames, with a mode read-back 1 s after a noise
+//! change and, if the mode is not reported yet, once more 2 s later.
+
+use crate::{
+    BatteryLevel, CAPABILITIES_QUERY, CAPABILITIES_SEQUENCE, Frame, GESTURE_SEQUENCE,
+    GestureBinding, NOISE_QUERY_SEQUENCE, NOISE_SET_SEQUENCE, NOISE_VERIFY_AGAIN_SEQUENCE,
+    NOISE_VERIFY_SEQUENCE, NoiseMode, Reassembler, battery_query, capability_bits, command,
+    gesture_query, noise_mode_query, noise_mode_set, parse_battery, parse_gestures,
+    parse_noise_mode, parse_set_reply,
+};
+use std::fmt;
+use std::time::Duration;
+
+/// Pause between a noise change's acknowledgement and the first read-back.
+pub const VERIFY_DELAY: Duration = Duration::from_secs(1);
+/// Extra pause before the single second read-back.
+pub const VERIFY_RETRY_DELAY: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    Battery,
+    ReadNoise,
+    /// Set the mode and confirm it by reading it back; nothing is set when it is active.
+    SetNoise(NoiseMode),
+    Gestures,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Response {
+    Battery {
+        levels: Vec<BatteryLevel>,
+        raw: Vec<u8>,
+    },
+    /// The reported mode byte.
+    Noise { reported: u8 },
+    NoiseSet {
+        previous: u8,
+        current: u8,
+        /// Whether a set frame was sent.
+        changed: bool,
+    },
+    Gestures {
+        bindings: Vec<GestureBinding>,
+        raw: Vec<u8>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionError {
+    /// No reply to `what` within the session's reply limit.
+    Timeout { what: &'static str },
+    /// A reply arrived but could not be used.
+    Invalid {
+        what: &'static str,
+        detail: String,
+        raw: Vec<u8>,
+    },
+    /// The set was acknowledged, but the device still reports another mode.
+    NotApplied { requested: NoiseMode, reported: u8 },
+    /// A request is already running.
+    Busy,
+}
+
+impl fmt::Display for SessionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Timeout { what } => write!(f, "no {what} reply"),
+            Self::Invalid { what, detail, raw } => {
+                write!(f, "{what}: {detail}; raw reply: {}", hex(raw))
+            }
+            Self::NotApplied {
+                requested,
+                reported,
+            } => write!(
+                f,
+                "buds acknowledged {} but still report {}",
+                requested.name(),
+                describe_reported(*reported)
+            ),
+            Self::Busy => write!(f, "another request is still running"),
+        }
+    }
+}
+
+impl std::error::Error for SessionError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Send these bytes once.
+    Send(Vec<u8>),
+    /// Call `on_time` at (or after) this time. A later wake-up replaces an earlier one.
+    WakeAt(Duration),
+    /// The running request finished.
+    Done(Result<Response, SessionError>),
+}
+
+/// A noise mode byte as text: its name, or the raw value when unknown.
+pub fn describe_reported(byte: u8) -> String {
+    match NoiseMode::from_reported(byte) {
+        Some(mode) => mode.name().to_owned(),
+        None => format!("unknown ({byte:#04x})"),
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let parts: Vec<_> = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    parts.join(" ")
+}
+
+/// Why a noise-mode read is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoiseRead {
+    Report,
+    BeforeSet(NoiseMode),
+    Verify {
+        target: NoiseMode,
+        previous: u8,
+        last_try: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Capabilities,
+    Battery,
+    Noise {
+        sequence: u8,
+        purpose: NoiseRead,
+    },
+    SetAck {
+        target: NoiseMode,
+        previous: u8,
+    },
+    /// Waiting before a read-back; no reply is outstanding.
+    Settle {
+        target: NoiseMode,
+        previous: u8,
+        sequence: u8,
+        last_try: bool,
+        until: Duration,
+    },
+    Gestures,
+}
+
+impl Step {
+    /// The reply this step waits for: command, sequence and a name for messages.
+    fn expects(self) -> Option<(u16, u8, &'static str)> {
+        match self {
+            Self::Capabilities => {
+                Some((command::CAPABILITIES, CAPABILITIES_SEQUENCE, "capabilities"))
+            }
+            Self::Battery => Some((command::BATTERY, crate::BATTERY_SEQUENCE, "battery")),
+            Self::Noise { sequence, .. } => Some((command::TYPED_NOISE, sequence, "noise mode")),
+            Self::SetAck { .. } => Some((command::SET_NOISE, NOISE_SET_SEQUENCE, "set noise mode")),
+            Self::Gestures => Some((command::KEYS, GESTURE_SEQUENCE, "gesture")),
+            Self::Settle { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct Session {
+    reply_limit: Duration,
+    reassembler: Reassembler,
+    capabilities: Option<Vec<usize>>,
+    request: Option<Request>,
+    step: Option<Step>,
+    deadline: Duration,
+}
+
+impl Session {
+    /// `reply_limit` bounds the wait for each reply.
+    pub fn new(reply_limit: Duration) -> Self {
+        Self {
+            reply_limit,
+            reassembler: Reassembler::default(),
+            capabilities: None,
+            request: None,
+            step: None,
+            deadline: Duration::ZERO,
+        }
+    }
+
+    /// Capability bits from the opening reply, once received.
+    pub fn capabilities(&self) -> Option<&[usize]> {
+        self.capabilities.as_deref()
+    }
+
+    pub fn request(&mut self, request: Request, now: Duration) -> Vec<Action> {
+        if self.request.is_some() {
+            return vec![Action::Done(Err(SessionError::Busy))];
+        }
+        self.request = Some(request);
+        if self.capabilities.is_none() {
+            return self.send(Step::Capabilities, CAPABILITIES_QUERY.to_vec(), now);
+        }
+        self.begin(now)
+    }
+
+    pub fn on_bytes(&mut self, bytes: &[u8], now: Duration) -> Vec<Action> {
+        let mut actions = Vec::new();
+        for frame in self.reassembler.feed(bytes) {
+            let Some((command, sequence, _)) = self.step.and_then(Step::expects) else {
+                continue;
+            };
+            if frame.answers(command, sequence) {
+                actions.extend(self.advance(frame, now));
+            }
+        }
+        actions
+    }
+
+    pub fn on_time(&mut self, now: Duration) -> Vec<Action> {
+        match self.step {
+            Some(Step::Settle {
+                target,
+                previous,
+                sequence,
+                last_try,
+                until,
+            }) if now >= until => self.send(
+                Step::Noise {
+                    sequence,
+                    purpose: NoiseRead::Verify {
+                        target,
+                        previous,
+                        last_try,
+                    },
+                },
+                noise_mode_query(sequence),
+                now,
+            ),
+            Some(step) if now >= self.deadline => match step.expects() {
+                Some((_, _, what)) => self.finish(Err(SessionError::Timeout { what })),
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    fn begin(&mut self, now: Duration) -> Vec<Action> {
+        match self.request.expect("a request is running") {
+            Request::Battery => self.send(Step::Battery, battery_query(), now),
+            Request::ReadNoise => self.read_noise(NoiseRead::Report, now),
+            Request::SetNoise(target) => self.read_noise(NoiseRead::BeforeSet(target), now),
+            Request::Gestures => self.send(Step::Gestures, gesture_query(), now),
+        }
+    }
+
+    fn read_noise(&mut self, purpose: NoiseRead, now: Duration) -> Vec<Action> {
+        let sequence = NOISE_QUERY_SEQUENCE;
+        self.send(
+            Step::Noise { sequence, purpose },
+            noise_mode_query(sequence),
+            now,
+        )
+    }
+
+    fn send(&mut self, step: Step, frame: Vec<u8>, now: Duration) -> Vec<Action> {
+        self.step = Some(step);
+        self.deadline = now + self.reply_limit;
+        vec![Action::Send(frame), Action::WakeAt(self.deadline)]
+    }
+
+    fn settle(&mut self, step: Step, until: Duration) -> Vec<Action> {
+        self.step = Some(step);
+        vec![Action::WakeAt(until)]
+    }
+
+    fn finish(&mut self, result: Result<Response, SessionError>) -> Vec<Action> {
+        self.request = None;
+        self.step = None;
+        vec![Action::Done(result)]
+    }
+
+    fn invalid(&mut self, what: &'static str, detail: String, frame: &Frame) -> Vec<Action> {
+        let raw = frame.encode().unwrap_or_default();
+        self.finish(Err(SessionError::Invalid { what, detail, raw }))
+    }
+
+    fn advance(&mut self, frame: Frame, now: Duration) -> Vec<Action> {
+        let raw = || frame.encode().unwrap_or_default();
+        match self.step.expect("only called while a reply is expected") {
+            Step::Capabilities => {
+                self.capabilities = Some(capability_bits(&frame.payload).unwrap_or_default());
+                self.begin(now)
+            }
+            Step::Battery => match parse_battery(&frame.payload) {
+                Ok(levels) => self.finish(Ok(Response::Battery { levels, raw: raw() })),
+                Err(error) => self.invalid("battery reply", error.to_string(), &frame),
+            },
+            Step::Gestures => match parse_gestures(&frame.payload) {
+                Ok(bindings) => self.finish(Ok(Response::Gestures {
+                    bindings,
+                    raw: raw(),
+                })),
+                Err(error) => self.invalid("gesture reply", error.to_string(), &frame),
+            },
+            Step::SetAck { target, previous } => match parse_set_reply(&frame.payload) {
+                Ok(()) => self.settle(
+                    Step::Settle {
+                        target,
+                        previous,
+                        sequence: NOISE_VERIFY_SEQUENCE,
+                        last_try: false,
+                        until: now + VERIFY_DELAY,
+                    },
+                    now + VERIFY_DELAY,
+                ),
+                Err(error) => self.invalid("set noise mode", error.to_string(), &frame),
+            },
+            Step::Noise { purpose, .. } => {
+                let reported = match parse_noise_mode(&frame.payload) {
+                    Ok(reported) => reported,
+                    Err(error) => {
+                        return self.invalid("noise mode reply", error.to_string(), &frame);
+                    }
+                };
+                match purpose {
+                    NoiseRead::Report => self.finish(Ok(Response::Noise { reported })),
+                    NoiseRead::BeforeSet(target)
+                        if NoiseMode::from_reported(reported) == Some(target) =>
+                    {
+                        self.finish(Ok(Response::NoiseSet {
+                            previous: reported,
+                            current: reported,
+                            changed: false,
+                        }))
+                    }
+                    NoiseRead::BeforeSet(target) => self.send(
+                        Step::SetAck {
+                            target,
+                            previous: reported,
+                        },
+                        noise_mode_set(target, NOISE_SET_SEQUENCE),
+                        now,
+                    ),
+                    NoiseRead::Verify {
+                        target, previous, ..
+                    } if NoiseMode::from_reported(reported) == Some(target) => {
+                        self.finish(Ok(Response::NoiseSet {
+                            previous,
+                            current: reported,
+                            changed: true,
+                        }))
+                    }
+                    NoiseRead::Verify {
+                        target,
+                        previous,
+                        last_try: false,
+                    } => self.settle(
+                        Step::Settle {
+                            target,
+                            previous,
+                            sequence: NOISE_VERIFY_AGAIN_SEQUENCE,
+                            last_try: true,
+                            until: now + VERIFY_RETRY_DELAY,
+                        },
+                        now + VERIFY_RETRY_DELAY,
+                    ),
+                    NoiseRead::Verify {
+                        target,
+                        last_try: true,
+                        ..
+                    } => self.finish(Err(SessionError::NotApplied {
+                        requested: target,
+                        reported,
+                    })),
+                }
+            }
+            Step::Settle { .. } => Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    fn h(text: &str) -> Vec<u8> {
+        text.split_whitespace()
+            .map(|b| u8::from_str_radix(b, 16).unwrap())
+            .collect()
+    }
+
+    const CAPABILITIES_REPLY: &str = "aa 10 00 00 00 81 23 09 00 00 ff 77 d0 ab 45 14 02 8e";
+
+    fn sends(actions: &[Action]) -> Vec<Vec<u8>> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Send(bytes) => Some(bytes.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn done(actions: &[Action]) -> Option<&Result<Response, SessionError>> {
+        actions.iter().find_map(|a| match a {
+            Action::Done(result) => Some(result),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn opens_with_the_capability_query_once() {
+        let mut session = Session::new(LIMIT);
+        let start = session.request(Request::Battery, Duration::ZERO);
+        assert_eq!(sends(&start), [CAPABILITIES_QUERY.to_vec()]);
+        assert!(start.contains(&Action::WakeAt(LIMIT)));
+
+        let next = session.on_bytes(&h(CAPABILITIES_REPLY), Duration::from_millis(50));
+        assert_eq!(sends(&next), [h("aa 07 00 00 06 01 25 00 00")]);
+        assert!(session.capabilities().unwrap().contains(&1));
+
+        let reply = h("aa 0f 00 00 06 81 25 08 00 00 03 01 64 02 64 03 00");
+        // Split across two notifications.
+        assert!(
+            session
+                .on_bytes(&reply[..6], Duration::from_millis(90))
+                .is_empty()
+        );
+        let finished = session.on_bytes(&reply[6..], Duration::from_millis(100));
+        let Some(Ok(Response::Battery { levels, raw })) = done(&finished) else {
+            panic!("expected battery, got {finished:?}");
+        };
+        assert_eq!(levels.len(), 3);
+        assert_eq!(*raw, reply);
+
+        // A second request on the same session skips the capability query.
+        let again = session.request(Request::Gestures, Duration::from_millis(200));
+        assert_eq!(sends(&again), [h("aa 07 00 00 08 01 a0 00 00")]);
+    }
+
+    #[test]
+    fn set_noise_reproduces_the_verified_exchange() {
+        let mut session = Session::new(LIMIT);
+        let at = |ms: u64| Duration::from_millis(ms);
+        let mut sent = sends(&session.request(Request::SetNoise(NoiseMode::Transparency), at(0)));
+        sent.extend(sends(&session.on_bytes(&h(CAPABILITIES_REPLY), at(40))));
+        sent.extend(sends(
+            &session.on_bytes(&h("aa 0b 00 00 0c 81 40 04 00 00 01 01 01"), at(80)),
+        ));
+        let acked = session.on_bytes(&h("aa 08 00 00 04 84 41 01 00 00"), at(120));
+        assert_eq!(acked, [Action::WakeAt(at(1120))]);
+        // Too early: nothing happens.
+        assert!(session.on_time(at(1000)).is_empty());
+        sent.extend(sends(&session.on_time(at(1120))));
+        let finished = session.on_bytes(&h("aa 0b 00 00 0c 81 42 04 00 00 01 01 10"), at(1160));
+        assert_eq!(
+            done(&finished),
+            Some(&Ok(Response::NoiseSet {
+                previous: 0x01,
+                current: 0x10,
+                changed: true
+            }))
+        );
+        assert_eq!(
+            sent,
+            [
+                CAPABILITIES_QUERY.to_vec(),
+                h("aa 09 00 00 0c 01 40 02 00 01 01"),
+                h("aa 0a 00 00 04 04 41 03 00 01 01 02"),
+                h("aa 09 00 00 0c 01 42 02 00 01 01"),
+            ]
+        );
+    }
+
+    #[test]
+    fn set_noise_reads_back_once_more_then_gives_up_without_resending() {
+        let mut session = Session::new(LIMIT);
+        let at = |ms: u64| Duration::from_millis(ms);
+        session.request(Request::SetNoise(NoiseMode::Off), at(0));
+        session.on_bytes(&h(CAPABILITIES_REPLY), at(10));
+        session.on_bytes(&h("aa 0b 00 00 0c 81 40 04 00 00 01 01 01"), at(20));
+        session.on_bytes(&h("aa 08 00 00 04 84 41 01 00 00"), at(30));
+        session.on_time(at(1030));
+        let retry = session.on_bytes(&h("aa 0b 00 00 0c 81 42 04 00 00 01 01 01"), at(1040));
+        assert_eq!(retry, [Action::WakeAt(at(3040))]);
+        let verify = session.on_time(at(3040));
+        assert_eq!(sends(&verify), [h("aa 09 00 00 0c 01 44 02 00 01 01")]);
+        let finished = session.on_bytes(&h("aa 0b 00 00 0c 81 44 04 00 00 01 01 01"), at(3050));
+        let Some(Err(error)) = done(&finished) else {
+            panic!("expected failure");
+        };
+        assert_eq!(
+            error.to_string(),
+            "buds acknowledged off but still report on"
+        );
+    }
+
+    #[test]
+    fn no_set_when_the_mode_is_already_active() {
+        let mut session = Session::new(LIMIT);
+        session.request(Request::SetNoise(NoiseMode::On), Duration::ZERO);
+        session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
+        let finished =
+            session.on_bytes(&h("aa 0b 00 00 0c 81 40 04 00 00 01 01 01"), Duration::ZERO);
+        assert_eq!(sends(&finished), Vec::<Vec<u8>>::new());
+        assert_eq!(
+            done(&finished),
+            Some(&Ok(Response::NoiseSet {
+                previous: 0x01,
+                current: 0x01,
+                changed: false
+            }))
+        );
+    }
+
+    #[test]
+    fn times_out_ignores_strangers_and_rejects_concurrent_requests() {
+        let mut session = Session::new(LIMIT);
+        session.request(Request::Battery, Duration::ZERO);
+        assert_eq!(
+            done(&session.request(Request::Gestures, Duration::ZERO)),
+            Some(&Err(SessionError::Busy))
+        );
+        // A reply to something else does not complete the capability step.
+        assert!(
+            session
+                .on_bytes(
+                    &h("aa 0f 00 00 06 81 25 08 00 00 03 01 64 02 64 03 00"),
+                    Duration::ZERO
+                )
+                .is_empty()
+        );
+        assert!(session.on_time(Duration::from_secs(9)).is_empty());
+        let timed_out = session.on_time(LIMIT);
+        assert_eq!(
+            done(&timed_out),
+            Some(&Err(SessionError::Timeout {
+                what: "capabilities"
+            }))
+        );
+        // The session accepts a new request afterwards.
+        assert!(!session.request(Request::Battery, LIMIT).is_empty());
+    }
+
+    #[test]
+    fn invalid_replies_keep_their_raw_bytes() {
+        let mut session = Session::new(LIMIT);
+        session.request(Request::Gestures, Duration::ZERO);
+        session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
+        let finished = session.on_bytes(
+            &h("aa 0c 00 00 08 81 a0 05 00 00 02 01 01 01"),
+            Duration::ZERO,
+        );
+        let Some(Err(error)) = done(&finished) else {
+            panic!("expected failure");
+        };
+        let text = error.to_string();
+        assert!(text.starts_with("gesture reply: gesture reply announces 2 entries"));
+        assert!(text.ends_with("raw reply: aa 0c 00 00 08 81 a0 05 00 00 02 01 01 01"));
+    }
+}

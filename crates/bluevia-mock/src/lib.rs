@@ -124,6 +124,7 @@ impl MockAdapter {
                 manufacturer_data: BTreeMap::new(),
                 service_data: BTreeMap::new(),
                 connectable: true,
+                system_connected: false,
             },
             services: vec![
                 MockService {
@@ -167,17 +168,14 @@ impl Adapter for MockAdapter {
             if self.scanning.swap(true, Ordering::SeqCst) {
                 return Err(Error::new(ErrorKind::Busy, "scan already running"));
             }
+            // Devices marked `system_connected` model a peer held by the OS: they do not
+            // advertise and are only reachable through `connected`.
             let items = self
                 .devices
                 .iter()
+                .filter(|device| !device.advertisement.system_connected)
                 .filter(|device| filter.matches(&device.advertisement))
-                .map(|device| DiscoveredDevice {
-                    advertisement: device.advertisement.clone(),
-                    device: Box::new(MockDeviceHandle {
-                        fixture: device.clone(),
-                        connections: self.connections.clone(),
-                    }),
-                })
+                .map(|device| self.discovered(device))
                 .collect::<Vec<_>>()
                 .into_iter();
             Ok(Box::pin(MockScan {
@@ -185,6 +183,35 @@ impl Adapter for MockAdapter {
                 scanning: self.scanning.clone(),
             }) as Events<'a, DiscoveredDevice>)
         })
+    }
+
+    fn connected<'a>(&'a self, services: &'a [Uuid]) -> Operation<'a, Vec<DiscoveredDevice>> {
+        Box::pin(async move {
+            Ok(self
+                .devices
+                .iter()
+                .filter(|device| device.advertisement.system_connected)
+                .filter(|device| {
+                    device
+                        .services
+                        .iter()
+                        .any(|service| services.contains(&service.uuid))
+                })
+                .map(|device| self.discovered(device))
+                .collect())
+        })
+    }
+}
+
+impl MockAdapter {
+    fn discovered(&self, device: &MockDevice) -> DiscoveredDevice {
+        DiscoveredDevice {
+            advertisement: device.advertisement.clone(),
+            device: Box::new(MockDeviceHandle {
+                fixture: device.clone(),
+                connections: self.connections.clone(),
+            }),
+        }
     }
 }
 

@@ -547,6 +547,7 @@ fn advertised(id: &str) -> DiscoveredDevice {
             manufacturer_data: Default::default(),
             service_data: Default::default(),
             connectable: true,
+            system_connected: false,
         },
         device: Box::new(UnusedDevice),
     }
@@ -1812,7 +1813,7 @@ fn nord_fake() -> Arc<OpoFake> {
         replies: vec![
             // An unrelated frame and garbage first: the query must skip both.
             (
-                bluevia_opo::HELLO.to_vec(),
+                bluevia_opo::CAPABILITIES_QUERY.to_vec(),
                 vec![
                     vec![0x01, 0x02],
                     NORD_BATTERY_REPLY.to_vec(),
@@ -1866,7 +1867,7 @@ async fn opo_battery_stops_after_hello_when_no_reply_arrives() {
         .await
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::Timeout);
-    assert!(error.context.contains("no HELLO reply within 10s"));
+    assert!(error.context.contains("no capabilities reply within 10s"));
     assert_eq!(
         fake.written.lock().unwrap().len(),
         1,
@@ -1945,7 +1946,10 @@ async fn battery_reports_devices_without_a_battery_source() {
 fn fake_answering_battery_with(reply: Vec<u8>) -> Arc<OpoFake> {
     Arc::new(OpoFake {
         replies: vec![
-            (bluevia_opo::HELLO.to_vec(), vec![NORD_HELLO_REPLY.to_vec()]),
+            (
+                bluevia_opo::CAPABILITIES_QUERY.to_vec(),
+                vec![NORD_HELLO_REPLY.to_vec()],
+            ),
             (bluevia_opo::battery_query(), vec![reply]),
         ],
         ..OpoFake::default()
@@ -2024,7 +2028,10 @@ fn mode_reply(sequence: u8, mode: u8) -> Vec<u8> {
 }
 
 fn anc_fake(replies: Vec<(&str, Vec<Vec<u8>>)>) -> Arc<OpoFake> {
-    let mut all = vec![(bluevia_opo::HELLO.to_vec(), vec![NORD_HELLO_REPLY.to_vec()])];
+    let mut all = vec![(
+        bluevia_opo::CAPABILITIES_QUERY.to_vec(),
+        vec![NORD_HELLO_REPLY.to_vec()],
+    )];
     all.extend(replies.into_iter().map(|(trigger, r)| (h(trigger), r)));
     Arc::new(OpoFake {
         replies: all,
@@ -2044,7 +2051,10 @@ async fn anc_reads_the_mode_without_setting_anything() {
         .unwrap();
     assert_eq!(report.mode.mode, Some(bluevia_opo::NoiseMode::On));
     assert!(!report.changed);
-    assert_eq!(written(&fake), [bluevia_opo::HELLO.to_vec(), h(Q40)]);
+    assert_eq!(
+        written(&fake),
+        [bluevia_opo::CAPABILITIES_QUERY.to_vec(), h(Q40)]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2070,7 +2080,7 @@ async fn anc_sets_the_mode_and_confirms_it_by_reading_back() {
     assert_eq!(
         written(&fake),
         [
-            bluevia_opo::HELLO.to_vec(),
+            bluevia_opo::CAPABILITIES_QUERY.to_vec(),
             h(Q40),
             h(SET41_TRANSPARENCY),
             h(Q42)
@@ -2089,7 +2099,10 @@ async fn anc_does_not_set_a_mode_that_is_already_active() {
     .await
     .unwrap();
     assert!(!report.changed);
-    assert_eq!(written(&fake), [bluevia_opo::HELLO.to_vec(), h(Q40)]);
+    assert_eq!(
+        written(&fake),
+        [bluevia_opo::CAPABILITIES_QUERY.to_vec(), h(Q40)]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -2252,7 +2265,10 @@ async fn gestures_sends_only_hello_and_the_query_and_renders_a_table() {
     assert_eq!(report.bindings.len(), 24);
     assert_eq!(
         written(&fake),
-        [bluevia_opo::HELLO.to_vec(), h("aa 07 00 00 08 01 a0 00 00")]
+        [
+            bluevia_opo::CAPABILITIES_QUERY.to_vec(),
+            h("aa 07 00 00 08 01 a0 00 00")
+        ]
     );
     let outcome = Outcome::Gestures {
         device: Box::new(advertised("dev").advertisement),
@@ -2328,4 +2344,102 @@ fn parses_gestures_options() {
     ] {
         assert!(parse_args(&args).is_err(), "accepted {args:?}");
     }
+}
+
+fn held_battery_device(id: &str, level: u8) -> bluevia_mock::MockDevice {
+    use bluevia_mock::{MockCharacteristic, MockDevice, MockService};
+    let mut advertisement = advertised(id).advertisement;
+    advertisement.name = Some("Held headphones".into());
+    advertisement.system_connected = true;
+    MockDevice {
+        advertisement,
+        services: vec![MockService {
+            uuid: battery_target().service,
+            characteristics: vec![MockCharacteristic::new(
+                battery_target().characteristic,
+                Properties {
+                    read: true,
+                    ..Properties::default()
+                },
+                vec![level],
+            )],
+        }],
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn find_device_uses_devices_the_os_holds_without_scanning() {
+    let adapter = bluevia_mock::MockAdapter::new(vec![held_battery_device("held", 42)]);
+    let started = tokio::time::Instant::now();
+    let device = find_device(&adapter, &DeviceId("held".into()), LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert!(device.advertisement.system_connected);
+    assert!(!adapter.is_scanning());
+    // The held device is usable like an advertised one.
+    let mut connection = device.device.connect().await.unwrap();
+    let report = crate::battery::query(connection.as_ref(), true, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(report.components[0].percent, 42);
+    connection.disconnect().await.unwrap();
+}
+
+#[tokio::test]
+async fn held_devices_are_absent_from_scans_and_need_a_matching_service() {
+    use bluevia_core::Adapter;
+    let adapter = bluevia_mock::MockAdapter::new(vec![held_battery_device("held", 42)]);
+    let devices = scan(&adapter, &ScanFilter::default(), Duration::from_millis(10))
+        .await
+        .unwrap();
+    assert!(devices.is_empty(), "a held device does not advertise");
+    let lookup = crate::commands::connection_lookup_services();
+    assert_eq!(adapter.connected(&lookup).await.unwrap().len(), 1);
+    let unrelated = [Uuid::from_u128(0x1234)];
+    assert!(adapter.connected(&unrelated).await.unwrap().is_empty());
+}
+
+#[test]
+fn scan_results_merge_and_render_held_devices() {
+    let adapter = bluevia_mock::MockAdapter::new(vec![held_battery_device("held", 42)]);
+    let held = futures_util::FutureExt::now_or_never(bluevia_core::Adapter::connected(
+        &adapter,
+        &crate::commands::connection_lookup_services(),
+    ))
+    .unwrap()
+    .unwrap();
+    let mut devices = vec![advertised("both").advertisement];
+    let mut both = held_battery_device("both", 1);
+    both.advertisement.name = None;
+    let both_held = bluevia_mock::MockAdapter::new(vec![both]);
+    let both_held = futures_util::FutureExt::now_or_never(bluevia_core::Adapter::connected(
+        &both_held,
+        &crate::commands::connection_lookup_services(),
+    ))
+    .unwrap()
+    .unwrap();
+    crate::commands::merge_held(&mut devices, both_held);
+    crate::commands::merge_held(&mut devices, held);
+    assert_eq!(devices.len(), 2);
+    assert!(devices.iter().all(|d| d.system_connected));
+
+    let outcome = Outcome::Scan { devices };
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Text, "bluest", &outcome).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("held  Held headphones"), "{text}");
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "bluest", &outcome).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["devices"][1]["system_connected"], true);
+}
+
+#[test]
+fn advertisements_from_older_captures_default_to_not_held() {
+    let advertisement: Advertisement = serde_json::from_str(
+        r#"{"id":"dev","name":null,"rssi":null,"services":[],"manufacturer_data":{},"service_data":{},"connectable":true}"#,
+    )
+    .unwrap();
+    assert!(!advertisement.system_connected);
 }

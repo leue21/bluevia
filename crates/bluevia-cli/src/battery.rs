@@ -2,10 +2,9 @@
 
 use crate::args::Target;
 use crate::commands::{bounded, select};
-use crate::opo_link::{OpoLink, has_service};
-use crate::render::hex;
+use crate::opo_link::{self, has_service};
 use bluevia_core::*;
-use bluevia_opo as opo;
+use bluevia_opo::session::{Request, Response, Session};
 use std::time::Duration;
 
 const BATTERY_SERVICE: Uuid = Uuid::from_u128(0x0000180f_0000_1000_8000_00805f9b34fb);
@@ -107,22 +106,16 @@ async fn query_battery_service(services: &[Service<'_>], limit: Duration) -> Res
 }
 
 async fn query_opo(services: &[Service<'_>], limit: Duration) -> Result<BatteryReport> {
-    let mut link = OpoLink::open(services, limit).await?;
-    let (frame, raw) = link
-        .request(
-            &opo::battery_query(),
-            opo::CATEGORY_BATTERY,
-            opo::COMMAND_REPLY,
-            opo::BATTERY_SEQUENCE,
-            "battery",
-        )
-        .await?;
-    let levels = opo::parse_battery(&frame.payload).map_err(|error| {
-        Error::new(
+    let mut link = opo_link::open(services, limit).await?;
+    let mut session = Session::new(limit);
+    let Response::Battery { levels, raw } =
+        opo_link::run(&mut link, &mut session, Request::Battery, limit).await?
+    else {
+        return Err(Error::new(
             ErrorKind::Backend,
-            format!("battery reply: {error}; raw reply: {}", hex(&raw)),
-        )
-    })?;
+            "session returned a response other than battery",
+        ));
+    };
     Ok(BatteryReport {
         protocol: Protocol::Opo,
         components: levels
