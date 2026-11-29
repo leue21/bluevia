@@ -480,9 +480,9 @@ impl NoiseMode {
         }
     }
 
-    /// Mode for a byte the buds report. Transparency is set with `0x02` but reported as
-    /// `0x10` (*observed*); `0x04` for off was seen in HeyMelody's status events but not
-    /// yet read back by bluevia.
+    /// Mode for a byte the buds report (*observed*: each mode set by bluevia was read back
+    /// as `0x01` on, `0x10` transparency and `0x04` off). Transparency is set with `0x02`
+    /// but reported as `0x10`.
     pub fn from_reported(byte: u8) -> Option<Self> {
         match byte {
             0x01 => Some(Self::On),

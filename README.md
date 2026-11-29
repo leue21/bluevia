@@ -116,7 +116,7 @@ cargo run -p bluevia-cli --no-default-features -- --mock scan
 | Device | Feature | Transport | Evidence |
 | --- | --- | --- | --- |
 | OnePlus Nord Buds 4 | `battery` (left, right, case, charging) | BLE, OPO service `0000079a-…`, no pairing | Hardware: HELLO and battery query answered, buds out of and inside the open case; captures in the gitignored `captures/` |
-| OnePlus Nord Buds 4 | `anc` (on, transparency, off) | same, no token | Frames captured from HeyMelody on iOS; bluevia set transparency and on over BLE and read both back |
+| OnePlus Nord Buds 4 | `anc` (on, transparency, off) | same, no token | Frames captured from HeyMelody on iOS; bluevia set all three modes over BLE and read each back |
 
 The OPO frame layout and command bytes come from a public write-up for the
 OnePlus Nord Buds 3 Pro; only the frames listed above have been sent to real
@@ -131,9 +131,8 @@ both inside the open case, and only the left bud inside:
   that bud is in the case, `0x64` (100 %) while it is out.
 
 Noise control: the mode is set with `01` on, `02` transparency, `04` off, and
-reported with `01` on, `10` transparency, `04` off. Off has been sent and
-acknowledged over BLE, but its read-back value comes only from HeyMelody's
-status events so far. HeyMelody also sends a REGISTER frame with a per-device
+reported with `01` on, `10` transparency, `04` off; bluevia has set each mode
+over BLE and read it back. HeyMelody also sends a REGISTER frame with a per-device
 token, but noise control worked without it. Unparsable
 replies are reported with their raw bytes.
 
