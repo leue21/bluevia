@@ -30,6 +30,11 @@ pub enum Outcome {
         value: Vec<u8>,
         cleanup_error: Option<ErrorReport>,
     },
+    Battery {
+        device: Box<Advertisement>,
+        report: crate::battery::BatteryReport,
+        cleanup_error: Option<ErrorReport>,
+    },
 }
 
 impl Outcome {
@@ -37,9 +42,9 @@ impl Outcome {
         match self {
             Self::Scan { .. } => true,
             Self::Inspect { report, .. } => report.complete(),
-            Self::Read { cleanup_error, .. } | Self::Write { cleanup_error, .. } => {
-                cleanup_error.is_none()
-            }
+            Self::Read { cleanup_error, .. }
+            | Self::Write { cleanup_error, .. }
+            | Self::Battery { cleanup_error, .. } => cleanup_error.is_none(),
         }
     }
 }
@@ -143,6 +148,25 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
                     target,
                     mode,
                     value,
+                    cleanup_error: cleanup.as_ref().err().map(ErrorReport::from),
+                }),
+                Err(error) => Err(Failure {
+                    error,
+                    cleanup_error: cleanup.err(),
+                }),
+            }
+        }
+        Command::Battery { id, session } => {
+            let mut connected = connect(source, &id, session).await?;
+            let allow_writes = !matches!(source, Source::Replay(_));
+            let result =
+                crate::battery::query(connected.connection.as_ref(), allow_writes, session.timeout)
+                    .await;
+            let cleanup = connected.disconnect(session.timeout).await;
+            match result {
+                Ok(report) => Ok(Outcome::Battery {
+                    device: Box::new(connected.advertisement),
+                    report,
                     cleanup_error: cleanup.as_ref().err().map(ErrorReport::from),
                 }),
                 Err(error) => Err(Failure {

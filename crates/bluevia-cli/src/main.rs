@@ -1,4 +1,5 @@
 mod args;
+mod battery;
 mod commands;
 mod exchange;
 mod render;

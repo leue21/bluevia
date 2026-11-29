@@ -1714,3 +1714,230 @@ async fn replay_rejects_exchange_captures() {
             .contains("exchange captures cannot be replayed yet")
     );
 }
+
+/// A fake OPO device: writes to the command characteristic queue canned replies on the
+/// response characteristic, keyed by the exact bytes written.
+#[derive(Default)]
+struct OpoFake {
+    replies: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    written: std::sync::Mutex<Vec<Vec<u8>>>,
+    queue: std::sync::Mutex<VecDeque<Vec<u8>>>,
+    waker: std::sync::Mutex<Option<std::task::Waker>>,
+}
+
+struct OpoCharacteristic(Arc<OpoFake>, bool);
+impl Characteristic for OpoCharacteristic {
+    fn uuid(&self) -> Uuid {
+        Uuid::from_u128(if self.1 {
+            bluevia_opo::COMMAND
+        } else {
+            bluevia_opo::RESPONSE
+        })
+    }
+    fn properties(&self) -> Properties {
+        if self.1 {
+            Properties {
+                write: true,
+                write_without_response: true,
+                ..Properties::default()
+            }
+        } else {
+            Properties {
+                read: true,
+                notify: true,
+                ..Properties::default()
+            }
+        }
+    }
+    fn read(&self) -> Operation<'_, Vec<u8>> {
+        Box::pin(async { Ok(vec![]) })
+    }
+    fn write<'a>(&'a self, value: &'a [u8], _: WriteMode) -> Operation<'a, ()> {
+        Box::pin(async move {
+            let fake = &self.0;
+            fake.written.lock().unwrap().push(value.to_vec());
+            if let Some((_, replies)) = fake.replies.iter().find(|(trigger, _)| trigger == value) {
+                fake.queue.lock().unwrap().extend(replies.iter().cloned());
+                if let Some(waker) = fake.waker.lock().unwrap().take() {
+                    waker.wake();
+                }
+            }
+            Ok(())
+        })
+    }
+    fn subscribe(&self) -> Operation<'_, Events<'_, Vec<u8>>> {
+        let fake = self.0.clone();
+        Box::pin(async move {
+            let stream = futures_util::stream::poll_fn(move |cx| {
+                if let Some(value) = fake.queue.lock().unwrap().pop_front() {
+                    return std::task::Poll::Ready(Some(Ok(value)));
+                }
+                *fake.waker.lock().unwrap() = Some(cx.waker().clone());
+                std::task::Poll::Pending
+            });
+            Ok(Box::pin(stream) as Events<'_, Vec<u8>>)
+        })
+    }
+}
+
+struct OpoConnection(Arc<OpoFake>);
+impl Connection for OpoConnection {
+    fn services(&self) -> Operation<'_, Vec<Service<'_>>> {
+        Box::pin(async move {
+            Ok(vec![Service {
+                uuid: Uuid::from_u128(bluevia_opo::SERVICE),
+                characteristics: vec![
+                    Box::new(OpoCharacteristic(self.0.clone(), true)) as Box<dyn Characteristic>,
+                    Box::new(OpoCharacteristic(self.0.clone(), false)),
+                ],
+            }])
+        })
+    }
+    fn disconnect(&mut self) -> Operation<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+const NORD_HELLO_REPLY: [u8; 18] = [
+    0xaa, 0x10, 0x00, 0x00, 0x00, 0x81, 0x23, 0x09, 0x00, 0x00, 0xff, 0x77, 0xd0, 0xab, 0x45, 0x14,
+    0x02, 0x8e,
+];
+const NORD_BATTERY_REPLY: [u8; 17] = [
+    0xaa, 0x0f, 0x00, 0x00, 0x06, 0x81, 0x25, 0x08, 0x00, 0x00, 0x03, 0x01, 0x64, 0x02, 0x64, 0x03,
+    0x00,
+];
+
+fn nord_fake() -> Arc<OpoFake> {
+    Arc::new(OpoFake {
+        replies: vec![
+            // An unrelated frame and garbage first: the query must skip both.
+            (
+                bluevia_opo::HELLO.to_vec(),
+                vec![
+                    vec![0x01, 0x02],
+                    NORD_BATTERY_REPLY.to_vec(),
+                    NORD_HELLO_REPLY.to_vec(),
+                ],
+            ),
+            (
+                bluevia_opo::battery_query(),
+                vec![NORD_BATTERY_REPLY.to_vec()],
+            ),
+        ],
+        ..OpoFake::default()
+    })
+}
+
+#[tokio::test]
+async fn opo_battery_sends_only_the_verified_frames_and_parses_the_reply() {
+    use crate::battery::{Protocol, query};
+    let fake = nord_fake();
+    let report = query(&OpoConnection(fake.clone()), true, LIMIT)
+        .await
+        .unwrap();
+    assert_eq!(report.protocol, Protocol::Opo);
+    let levels: Vec<_> = report
+        .components
+        .iter()
+        .map(|c| (c.id, c.name, c.percent))
+        .collect();
+    assert_eq!(
+        levels,
+        [
+            (Some(1), Some("left"), 100),
+            (Some(2), Some("right"), 100),
+            (Some(3), Some("case"), 0)
+        ]
+    );
+    assert_eq!(report.raw, NORD_BATTERY_REPLY);
+    assert_eq!(
+        *fake.written.lock().unwrap(),
+        [
+            vec![0xaa, 0x07, 0x00, 0x00, 0x00, 0x01, 0x23, 0x00, 0x00, 0x12],
+            vec![0xaa, 0x07, 0x00, 0x00, 0x06, 0x01, 0x25, 0x00, 0x00],
+        ]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn opo_battery_stops_after_hello_when_no_reply_arrives() {
+    let fake = Arc::new(OpoFake::default());
+    let error = crate::battery::query(&OpoConnection(fake.clone()), true, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Timeout);
+    assert!(error.context.contains("no HELLO reply within 10s"));
+    assert_eq!(
+        fake.written.lock().unwrap().len(),
+        1,
+        "battery query never sent"
+    );
+}
+
+#[tokio::test]
+async fn opo_battery_refuses_to_write_to_recordings() {
+    let fake = nord_fake();
+    let error = crate::battery::query(&OpoConnection(fake.clone()), false, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(fake.written.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn battery_falls_back_to_the_battery_service_and_renders() {
+    let outcome = execute(
+        Command::Battery {
+            id: DeviceId("mock:battery".into()),
+            session: SESSION,
+        },
+        &Source::Mock,
+    )
+    .await
+    .unwrap();
+    assert!(outcome.complete());
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Text, "mock", &outcome).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Source   Battery Service (180f)\n"));
+    assert!(text.contains("Battery  85%\n"));
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "mock", &outcome).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["protocol"], "battery_service");
+    assert_eq!(json["components"][0]["percent"], 85);
+    assert!(json["components"][0]["id"].is_null());
+}
+
+#[tokio::test]
+async fn battery_text_names_opo_components() {
+    let report = crate::battery::query(&OpoConnection(nord_fake()), true, LIMIT)
+        .await
+        .unwrap();
+    let outcome = Outcome::Battery {
+        device: Box::new(advertised("dev").advertisement),
+        report,
+        cleanup_error: None,
+    };
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Text, "bluest", &outcome).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "Device   dev\nSource   OPO protocol (OnePlus/OPPO)\nLeft     100%\nRight    100%\nCase     0%\n"
+    );
+}
+
+#[tokio::test]
+async fn battery_reports_devices_without_a_battery_source() {
+    let error = crate::battery::query(&TestConnection::new(vec![]), true, LIMIT)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert!(error.context.contains("no supported battery source"));
+    assert!(matches!(
+        run_options(&["battery", "dev", "--timeout", "3s"]).command,
+        Command::Battery { id, session } if id.0 == "dev" && session.timeout == Duration::from_secs(3)
+    ));
+    assert!(parse_args(&["battery", "dev", "--format", "ndjson"]).is_err());
+    assert!(parse_args(&["battery", "dev", "--read-all"]).is_err());
+}

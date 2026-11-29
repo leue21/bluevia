@@ -127,6 +127,7 @@ dependencies = [
  "bluevia-bluest",
  "bluevia-core",
  "bluevia-mock",
+ "bluevia-opo",
  "futures-util",
  "serde",
  "serde_json",
@@ -151,6 +152,10 @@ dependencies = [
  "futures-util",
  "tokio",
 ]
+
+[[package]]
+name = "bluevia-opo"
+version = "0.1.0"
 
 [[package]]
 name = "bumpalo"

@@ -28,6 +28,7 @@ pub enum Topic {
     Watch,
     Write,
     Exchange,
+    Battery,
 }
 
 /// A characteristic addressed by type. Matches must be unique on the device.
@@ -80,6 +81,10 @@ pub enum Command {
         script: PathBuf,
         dry_run: bool,
     },
+    Battery {
+        id: DeviceId,
+        session: Session,
+    },
 }
 
 /// Where devices come from.
@@ -120,6 +125,7 @@ impl Topic {
             Self::Watch => "bluevia help watch",
             Self::Write => "bluevia help write",
             Self::Exchange => "bluevia help exchange",
+            Self::Battery => "bluevia help battery",
         }
     }
 
@@ -132,6 +138,7 @@ impl Topic {
             Self::Watch => WATCH_HELP,
             Self::Write => WRITE_HELP,
             Self::Exchange => EXCHANGE_HELP,
+            Self::Battery => BATTERY_HELP,
         }
     }
 
@@ -144,6 +151,7 @@ impl Topic {
             Self::Watch => "watch",
             Self::Write => "write",
             Self::Exchange => "exchange",
+            Self::Battery => "battery",
         }
     }
 
@@ -155,6 +163,7 @@ impl Topic {
             "watch" => Some(Self::Watch),
             "write" => Some(Self::Write),
             "exchange" => Some(Self::Exchange),
+            "battery" => Some(Self::Battery),
             _ => None,
         }
     }
@@ -177,6 +186,7 @@ impl Topic {
                     || matches!(flag, "--service" | "--characteristic" | "--hex" | "--mode")
             }
             Self::Exchange => SESSION.contains(&flag) || matches!(flag, "--script" | "--dry-run"),
+            Self::Battery => SESSION.contains(&flag),
             Self::General => false,
         }
     }
@@ -201,6 +211,7 @@ Commands:
   watch      Stream notifications from one characteristic
   write      Write bytes to one characteristic
   exchange   Run a scripted subscribe/write sequence over one connection
+  battery    Show battery levels (OPO protocol or Battery Service)
   help       Show help for a command
 
 Global options:
@@ -363,6 +374,33 @@ Examples:
       --hex '01 02 ff' --mode with-response
   bluevia --format json write '<device-id>' --service <uuid> \\
       --characteristic <uuid> --hex 00 --mode without-response
+";
+
+const BATTERY_HELP: &str = "\
+Usage: bluevia battery DEVICE_ID [--discovery-timeout D] [--timeout D]
+
+Connect, query battery levels, then disconnect. The source depends on what the
+device offers:
+
+  OPO protocol      Service 0000079a-d102-11e1-9b23-00025b00a5a5, used by some
+                    OnePlus/OPPO earbuds. Sends two query frames (HELLO, then a
+                    battery query) without response and waits for the reply to
+                    each; no settings are changed. Observed on OnePlus Nord
+                    Buds 4. Components 1/2/3 are inferred to be left/right/case;
+                    the case may report 0% while the buds are out of it.
+  Battery Service   Standard service 180f: reads Battery Level (2a19).
+
+Frames are sent once and never retried; --timeout bounds each step, including
+the wait for each reply. The OPO path is unavailable with --replay.
+
+Options:
+  --discovery-timeout D  How long to wait for the device to advertise
+                         (default 5s, max 5m)
+  --timeout D            Deadline for each operation and reply (default 10s)
+
+Examples:
+  bluevia battery '<device-id>'
+  bluevia --format json battery '<device-id>'
 ";
 
 const EXCHANGE_HELP: &str = "\
@@ -664,6 +702,7 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
                 usage("write requires --mode with-response or --mode without-response".into())
             })?,
         },
+        (Topic::Battery, Some(id)) => Command::Battery { id, session },
         (Topic::Exchange, Some(id)) => Command::Exchange {
             id,
             session,

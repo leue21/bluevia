@@ -72,6 +72,36 @@ pub fn outcome(
                 };
                 writeln!(status, "Note: {note}")
             }
+            Outcome::Battery {
+                device,
+                report,
+                cleanup_error,
+            } => {
+                let source = match report.protocol {
+                    crate::battery::Protocol::Opo => "OPO protocol (OnePlus/OPPO)",
+                    crate::battery::Protocol::BatteryService => "Battery Service (180f)",
+                };
+                writeln!(out, "Device   {}", device.id.0)?;
+                writeln!(out, "Source   {source}")?;
+                for component in &report.components {
+                    let label = match (component.name, component.id) {
+                        (Some(name), _) => {
+                            let mut chars = name.chars();
+                            chars
+                                .next()
+                                .map(|c| c.to_uppercase().chain(chars).collect())
+                                .unwrap_or_default()
+                        }
+                        (None, Some(id)) => format!("Part {id}"),
+                        (None, None) => "Battery".to_owned(),
+                    };
+                    writeln!(out, "{label:<8} {}%", component.percent)?;
+                }
+                if let Some(error) = cleanup_error {
+                    writeln!(out, "\nDisconnect error: {}", error.message)?;
+                }
+                Ok(())
+            }
         };
     }
     let value = match outcome {
@@ -102,6 +132,24 @@ pub fn outcome(
             "characteristic": target.characteristic,
             "properties": properties,
             "value": value,
+            "cleanup_error": cleanup_error,
+        }),
+        Outcome::Battery {
+            device,
+            report,
+            cleanup_error,
+        } => json!({
+            "schema_version": SCHEMA_VERSION,
+            "backend": backend,
+            "device": device,
+            "complete": cleanup_error.is_none(),
+            "protocol": report.protocol.code(),
+            "components": report
+                .components
+                .iter()
+                .map(|c| json!({ "id": c.id, "name": c.name, "percent": c.percent }))
+                .collect::<Vec<_>>(),
+            "raw": report.raw,
             "cleanup_error": cleanup_error,
         }),
         Outcome::Write {

@@ -32,6 +32,9 @@ cargo run -p bluevia-cli -- --format ndjson watch '<device-id>' \
 cargo run -p bluevia-cli -- write '<device-id>' --service <uuid> --characteristic <uuid> \
     --hex '01 02 ff' --mode with-response
 
+# Battery levels: OPO protocol (some OnePlus/OPPO earbuds) or Battery Service 180f.
+cargo run -p bluevia-cli -- battery '<device-id>'
+
 # Several steps on ONE connection (handshakes need this): preview, then run.
 cargo run -p bluevia-cli -- exchange '<device-id>' --script captures/hello.txt --dry-run
 cargo run -p bluevia-cli -- --format ndjson exchange '<device-id>' --script captures/hello.txt
@@ -104,6 +107,18 @@ To build the CLI without OS Bluetooth dependencies:
 cargo run -p bluevia-cli --no-default-features -- --mock scan
 ```
 
+## Supported devices
+
+| Device | Feature | Transport | Evidence |
+| --- | --- | --- | --- |
+| OnePlus Nord Buds 4 | `battery` (left, right, case) | BLE, OPO service `0000079a-…`, no pairing | Hardware: HELLO and battery query answered; captures in the gitignored `captures/` |
+
+The OPO frame layout and command bytes come from a public write-up for the
+OnePlus Nord Buds 3 Pro; only the frames listed above have been sent to real
+hardware. Component names (left/right/case) are inferred from one reply. No
+settings commands are implemented: changing a setting needs an authentication
+step whose token is unknown for this model.
+
 ## Offline replay
 
 `--replay FILE` (repeatable, instead of `--mock` or Bluetooth) serves devices
@@ -136,11 +151,12 @@ cargo run -p bluevia-cli -- --replay captures/device.json \
 | `bluevia-core` | Runtime-independent traits, advertisements, identities, GATT handles, errors |
 | `bluevia-bluest` | Native BLE adapter using published Bluest 0.6.9 |
 | `bluevia-mock` | Configurable in-memory devices, values and scripted notification streams |
+| `bluevia-opo` | OPO frame encoding/decoding and battery parsing for some OnePlus/OPPO earbuds; no I/O |
 | `bluevia-cli` | Bounded scanning, service discovery, opt-in reads, text and JSON output |
 
 Library APIs include read, write-with-response, write-without-response, and
 notification subscriptions. The CLI exposes scan, inspect, read, watch,
-write and exchange.
+write, exchange and battery.
 Characteristic handles borrow their connection; repeated UUIDs are not collapsed.
 Discovery and inspection failures still trigger an explicit disconnect attempt.
 

@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 bluevia-core.workspace = true
 bluevia-mock.workspace = true
+bluevia-opo.workspace = true
 bluevia-bluest = { workspace = true, optional = true }
 futures-util.workspace = true
 serde.workspace = true
