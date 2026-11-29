@@ -25,17 +25,35 @@ use std::time::{Duration, Instant};
 const TURN: Duration = Duration::from_millis(20);
 /// Bound for an SDP query issued by the worker.
 const SDP_LIMIT: Duration = Duration::from_secs(20);
+/// Bound for an RFCOMM channel to open (Open Sound Connect uses the same).
+const OPEN_LIMIT: Duration = Duration::from_secs(12);
+
+/// What an RFCOMM delegate collects: the open status, then data and closure.
+struct DelegateState {
+    inbox: Arc<Inbox>,
+    opened: Cell<Option<i32>>,
+}
 
 define_class!(
-    /// Receives an RFCOMM channel's data and closure into an [`Inbox`].
+    /// Records an RFCOMM channel's open status and receives its data and closure into an
+    /// [`Inbox`].
     #[unsafe(super(NSObject))]
     #[name = "BlueviaRfcommDelegate"]
-    #[ivars = Arc<Inbox>]
+    #[ivars = DelegateState]
     struct RfcommDelegate;
 
     unsafe impl NSObjectProtocol for RfcommDelegate {}
 
     unsafe impl IOBluetoothRFCOMMChannelDelegate for RfcommDelegate {
+        #[unsafe(method(rfcommChannelOpenComplete:status:))]
+        fn rfcomm_channel_open_complete(
+            &self,
+            _channel: Option<&IOBluetoothRFCOMMChannel>,
+            status: i32,
+        ) {
+            self.ivars().opened.set(Some(status));
+        }
+
         #[unsafe(method(rfcommChannelData:data:length:))]
         fn rfcomm_channel_data(
             &self,
@@ -49,19 +67,22 @@ define_class!(
             // SAFETY: IOBluetooth passes a buffer of `length` readable bytes that stays valid
             // for the duration of this callback; it is copied before returning.
             let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length) };
-            self.ivars().push(bytes.to_vec());
+            self.ivars().inbox.push(bytes.to_vec());
         }
 
         #[unsafe(method(rfcommChannelClosed:))]
         fn rfcomm_channel_closed(&self, _channel: Option<&IOBluetoothRFCOMMChannel>) {
-            self.ivars().close();
+            self.ivars().inbox.close();
         }
     }
 );
 
 impl RfcommDelegate {
     fn new(inbox: Arc<Inbox>) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(inbox);
+        let this = Self::alloc().set_ivars(DelegateState {
+            inbox,
+            opened: Cell::new(None),
+        });
         // SAFETY: NSObject's designated initializer, called once on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
@@ -319,19 +340,47 @@ fn open_on(
     let delegate = RfcommDelegate::new(inbox.clone());
     let delegate_object: &AnyObject = &delegate;
     let mut channel: Option<Retained<IOBluetoothRFCOMMChannel>> = None;
+    // The asynchronous open: on current macOS the synchronous one fails with kIOReturnError
+    // even on channels that open asynchronously (observed on a WH-1000XM5).
     // SAFETY: `channel` is a valid out-location; `delegate` implements the RFCOMM delegate
-    // protocol and is kept alive in the returned link for as long as the channel exists.
+    // protocol and is kept alive in the returned link, or until the channel is closed below.
     let status = unsafe {
-        device.openRFCOMMChannelSync_withChannelID_delegate(
+        device.openRFCOMMChannelAsync_withChannelID_delegate(
             Some(&mut channel),
             channel_id,
             Some(delegate_object),
         )
     };
-    let channel = match (status, channel) {
-        (0, Some(channel)) => channel,
-        (status, _) => return Err(io_error("opening the RFCOMM channel", status)),
+    let Some(channel) = channel.filter(|_| status == 0) else {
+        return Err(io_error("starting to open the RFCOMM channel", status));
     };
+    let deadline = Instant::now() + OPEN_LIMIT;
+    let opened = loop {
+        if let Some(status) = delegate.ivars().opened.get() {
+            break Ok(status);
+        }
+        if Instant::now() >= deadline {
+            break Err(());
+        }
+        turn(TURN);
+    };
+    match opened {
+        Ok(0) => {}
+        failed => {
+            // SAFETY: closing the channel object this call created, on the worker thread.
+            unsafe { channel.closeChannel() };
+            return Err(match failed {
+                Ok(status) => io_error(&format!("opening RFCOMM channel {channel_id}"), status),
+                Err(()) => Error::new(
+                    ErrorKind::Timeout,
+                    format!(
+                        "RFCOMM channel {channel_id} did not open within {}s",
+                        OPEN_LIMIT.as_secs()
+                    ),
+                ),
+            });
+        }
+    }
     // SAFETY: plain getter on the open channel.
     let mtu = usize::from(unsafe { channel.getMTU() }).max(1);
     Ok(OpenLink {

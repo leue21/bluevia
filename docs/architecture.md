@@ -164,8 +164,16 @@ Migration, each step keeping hardware-verified frames byte for byte:
    transparency, off; reported modes keep their raw bytes), and one runner drives
    every sans-IO session. The CLI sends `battery` and `anc` to the Classic path
    when the device ID is a paired device's Bluetooth address (macOS, native
-   backend; CoreBluetooth IDs are UUIDs, so the two never collide). Next: the
-   first run on a WH-1000XM5.
+   backend; CoreBluetooth IDs are UUIDs, so the two never collide).
+
+   First runs on a WH-1000XM5 (2026-11-29, nothing sent in any of them): SDP
+   lists Sony's set 2 service as "Serial HPC" on RFCOMM channel 9 (set 1 is not
+   offered). `openRFCOMMChannelSync` fails with `kIOReturnError` on this macOS
+   even for channel 11, which opens asynchronously, so `bluevia-iobluetooth`
+   now opens asynchronously with a 12 s deadline. Channel 9 itself never
+   completes an asynchronous open (no callback within 60 s), with the iPhone's
+   Bluetooth off and after restarting the headphones. The cause is unknown;
+   next: a PacketLogger trace of the channel 9 request.
 
 The Classic transports follow the reviewed implementations: SDP service
 selection, partial frames and model-specific startup sequences. RFCOMM backends
