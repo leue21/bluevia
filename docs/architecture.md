@@ -181,9 +181,85 @@ are added per platform when a device needs them: IOBluetooth on macOS, BlueR on
 Linux, a native Windows adapter. iOS offers no access to the same Classic control
 path.
 
+## Live device handles: the base for a GUI
+
+Decided 2026-11-29, before any GUI work. The layers above are already
+GUI-neutral: the CLI only parses arguments and renders results, protocol logic
+is sans-IO, features are brand-neutral, and no library crate depends on a
+runtime. What a GUI needs and the libraries lack is a device that stays
+connected and reports what changes.
+
+Gaps today:
+
+- **One-shot calls.** `battery`, `noise` and `gestures` connect, run one request
+  and disconnect. A GUI keeps the connection and shows state continuously.
+- **Device-initiated changes are dropped.** Sony sends a notification when the
+  NC button is pressed, and OPO devices push battery updates; the sessions
+  acknowledge or ignore them.
+- **No state object.** Results are returned once; nothing holds the current
+  battery, noise mode and settings, or signals a change.
+- **Capabilities stay inside the sessions.** OPO's capability bitmap and Sony's
+  support-function list decide what a device can do, but are not exposed, so a
+  UI cannot decide which controls to show.
+- **No per-device ordering.** Sessions run one request at a time; a UI issues
+  actions concurrently.
+- **Discovery lives in the CLI.** Merging BLE scan results, devices the OS holds
+  and paired Classic devices is in `bluevia-cli`'s `commands.rs`.
+
+Design:
+
+- **Sessions report changes.** Besides `Done`, a session action can carry a
+  state report: a reply or notification the device sent on its own (Sony
+  `..NTFY..`, OPO pushes), parsed into the feature model. Each protocol's codec
+  stays responsible for parsing; tests stay byte-exact with simulated time.
+- **`DeviceHandle` in `bluevia-device`.** Opening a device returns a handle and a
+  driver future. The future owns the link and the session, executes requests in
+  order and folds every reply and report into the state; the caller spawns it
+  on any runtime, so the crate stays runtime-free. The handle is cheap to clone
+  and sends requests to the driver future (read, set, refresh) without holding
+  any Bluetooth object.
+- **State and events.** `DeviceState` holds the connection status, capabilities
+  and the last known value of each feature, each marked with where it came from
+  (reply, notification, read-back) and when. The handle gives a snapshot and a
+  subscription that yields a new snapshot or change after every update, so a
+  slow UI only ever sees the latest state.
+- **Capabilities.** Drivers turn the device's own answer into a brand-neutral
+  `Capabilities` (which features, which noise modes, which battery parts). No
+  model catalogs, as decided above.
+- **Writes keep their rules.** A set still succeeds only when the device reports
+  the requested value (reply, notification or read-back), and every write stays
+  a deliberate user action; a GUI control does not retry by itself.
+- **Connection lifecycle.** The handle distinguishes connections bluevia opened
+  from ones the OS holds for audio; closing only ends what bluevia opened. A link
+  that drops ends the driver future with a reason; reconnecting is the caller's
+  policy (a GUI reconnects when the OS reports the device again; the CLI does
+  not).
+- **Discovery service.** One library call lists devices across BLE scanning,
+  OS-held connections and paired Classic devices, with the driver that would
+  serve each. The CLI's `scan` and `paired` become thin renderings of it.
+- **Bindings.** A `bluevia-ffi` crate exposes a small, stable API through UniFFI:
+  list devices, open a handle, read the state, subscribe, set a feature. It owns
+  a Tokio runtime and the timer; the libraries below stay runtime-free.
+- **GUI.** For macOS, a SwiftUI menu-bar app on top of `bluevia-ffi`, in its own
+  directory or repository; a bundled app also gets its own Bluetooth permission.
+
+Steps, each keeping the CLI and all tests working:
+
+1. Sessions emit state reports for device-initiated replies and notifications
+   (OPO and Sony); the one-shot paths ignore them.
+2. `DeviceState`, `Capabilities` and `DeviceHandle` with its driver future; the
+   one-shot `battery`, `noise` and `gestures` become a handle opened for one
+   request. A CLI `monitor` command shows live state and doubles as the test
+   bed.
+3. Discovery moves from the CLI into the library.
+4. `bluevia-ffi` with UniFFI bindings for Swift.
+5. The macOS menu-bar app.
+
 ## Next milestones
 
 1. Finish the migration above, then add Sony over RFCOMM on macOS.
 2. Use devices the OS already holds (headphones connected for audio) from every
    command, and verify which protocols answer over such connections.
-3. Validate Linux/Windows, then add app lifecycle and UniFFI bindings for Swift/Kotlin.
+3. Live device handles, then UniFFI bindings and a macOS menu-bar app (see
+   "Live device handles: the base for a GUI").
+4. Validate Linux/Windows, then Kotlin bindings.
