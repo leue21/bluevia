@@ -115,17 +115,17 @@ cargo run -p bluevia-cli --no-default-features -- --mock scan
 
 The OPO frame layout and command bytes come from a public write-up for the
 OnePlus Nord Buds 3 Pro; only the frames listed above have been sent to real
-hardware. Observed on Nord Buds 4, from replies with the buds out of and inside
-the open case:
+hardware. Observed on Nord Buds 4, from replies with both buds out of the case,
+both inside the open case, and only the left bud inside:
 
-- Components 1 and 2 are the buds, component 3 is the case. The case reports a
-  real level only while the buds are in it; its `0 %` while they are out means
+- Component 1 is the left bud, 2 the right bud, 3 the case. With only the left
+  bud in the case, only component 1 reported charging. The case reports a real
+  level only while the buds are in it; its `0 %` while they are out means
   unknown, not empty.
-- A level byte's top bit means charging: `0xe4` (charging, 100 %) for both buds
-  in the case, `0x64` (100 %) out of it.
+- A level byte's top bit means charging, per bud: `0xe4` (charging, 100 %) while
+  that bud is in the case, `0x64` (100 %) while it is out.
 
-Still inferred: which of components 1 and 2 is the left bud (from the Nord Buds
-3 Pro write-up). No settings commands are implemented: changing a setting needs
+No settings commands are implemented: changing a setting needs
 an authentication step whose token is unknown for this model. Unparsable
 replies are reported with their raw bytes.
 

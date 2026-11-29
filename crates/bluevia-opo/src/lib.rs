@@ -152,16 +152,16 @@ pub fn battery_query() -> Vec<u8> {
 
 /// One battery entry.
 ///
-/// Components, Nord Buds 4: 1 and 2 are the earbuds and 3 is the case (*observed*: only 1
-/// and 2 report charging in the case, and 3 reports a real level only while the buds are
-/// in it, `0` while they are out, which means unknown, not empty). Which of 1 and 2 is
-/// left is taken from the Nord Buds 3 Pro write-up (*inferred*).
+/// Components, Nord Buds 4 (*observed*): 1 is the left bud, 2 the right bud and 3 the
+/// case. With only the left bud in the case, only component 1 reported charging. The
+/// case reports a real level only while the buds are in it; its `0` while they are out
+/// means unknown, not empty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BatteryLevel {
     pub component: u8,
     pub percent: u8,
-    /// Bit 7 of the level byte (*observed*): set on both buds inside the case (`0xe4`, i.e.
-    /// charging at 100 %), clear on both while out of it (`0x64`).
+    /// Bit 7 of the level byte (*observed*): set per bud while that bud is in the case
+    /// (`0xe4`, i.e. charging at 100 %), clear while it is out (`0x64`).
     pub charging: bool,
 }
 
@@ -313,6 +313,29 @@ mod tests {
                 (Some("left"), 100, true),
                 (Some("right"), 100, true),
                 (Some("case"), 60, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn decodes_the_left_bud_only_in_case_reply() {
+        // Captured from Nord Buds 4 with only the left bud in the open case.
+        let reply = [
+            0xaa, 0x0f, 0x00, 0x00, 0x06, 0x81, 0x25, 0x08, 0x00, 0x00, 0x03, 0x01, 0xe4, 0x02,
+            0x64, 0x03, 0x3c,
+        ];
+        let frame = Frame::decode(&reply).unwrap();
+        let levels: Vec<_> = parse_battery(&frame.payload)
+            .unwrap()
+            .iter()
+            .map(|l| (l.name(), l.charging))
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                (Some("left"), true),
+                (Some("right"), false),
+                (Some("case"), false)
             ]
         );
     }
