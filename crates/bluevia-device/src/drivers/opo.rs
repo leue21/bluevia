@@ -7,7 +7,7 @@ use crate::feature::{
 use crate::runner::{self, Answer, Machine, Query, Step};
 use crate::time::{bounded, format_duration};
 use crate::{Context, Driver};
-use bluevia_core::link::GattLink;
+use bluevia_core::link::{ByteLink, GattLink};
 use bluevia_core::*;
 use bluevia_opo as opo;
 use bluevia_opo::session::{Action, Report as OpoReport, Request, Response, Session, SessionError};
@@ -74,6 +74,57 @@ impl Driver for OpoDriver {
     }
 }
 
+/// The OPO protocol over the vendor's Classic Bluetooth serial service.
+pub struct OpoClassicDriver;
+
+impl crate::classic::ClassicDriver for OpoClassicDriver {
+    fn name(&self) -> &'static str {
+        "opo"
+    }
+
+    fn services(&self) -> Vec<Uuid> {
+        vec![Uuid::from_u128(opo::SERVICE)]
+    }
+
+    fn offers(&self, feature: Feature) -> bool {
+        matches!(
+            feature,
+            Feature::Battery | Feature::Noise | Feature::Gestures
+        )
+    }
+
+    fn machine(&self, limit: Duration) -> Box<dyn Machine> {
+        Box::new(OpoMachine::new(limit))
+    }
+
+    fn battery<'a>(
+        &'a self,
+        link: &'a mut dyn ByteLink,
+        cx: &'a Context<'a>,
+    ) -> Operation<'a, BatteryStatus> {
+        Box::pin(async move {
+            match exchange_link(link, Query::Battery, cx).await? {
+                Answer::Battery(status) => Ok(status),
+                _ => Err(unexpected("battery")),
+            }
+        })
+    }
+
+    fn noise<'a>(
+        &'a self,
+        link: &'a mut dyn ByteLink,
+        requested: Option<NoiseMode>,
+        cx: &'a Context<'a>,
+    ) -> Operation<'a, NoiseStatus> {
+        Box::pin(async move {
+            match exchange_link(link, Query::Noise(requested), cx).await? {
+                Answer::Noise(status) => Ok(status),
+                _ => Err(unexpected("noise")),
+            }
+        })
+    }
+}
+
 fn unexpected(what: &str) -> Error {
     Error::new(
         ErrorKind::Backend,
@@ -93,17 +144,16 @@ async fn exchange(services: &[Service<'_>], query: Query, cx: &Context<'_>) -> R
         return Err(Error::new(ErrorKind::Unsupported, refusal));
     }
     let mut link = open_link(services, cx).await?;
+    exchange_link(&mut link, query, cx).await
+}
+
+async fn exchange_link(link: &mut dyn ByteLink, query: Query, cx: &Context<'_>) -> Result<Answer> {
+    if !cx.allow_writes {
+        return Err(Error::new(ErrorKind::Unsupported, REPLAY_REFUSAL));
+    }
     let mut machine = OpoMachine::new(cx.limit);
     // One-shot calls have no state to update, so reports are dropped.
-    runner::run(
-        &mut link,
-        &mut machine,
-        query,
-        cx.timer,
-        cx.limit,
-        &mut |_| {},
-    )
-    .await
+    runner::run(link, &mut machine, query, cx.timer, cx.limit, &mut |_| {}).await
 }
 
 /// Subscribes to the OPO response characteristic and returns a link over the pair.
@@ -313,7 +363,8 @@ mod tests {
     use std::collections::VecDeque;
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     fn h(text: &str) -> Vec<u8> {
         text.split_whitespace()
@@ -336,10 +387,18 @@ mod tests {
     struct Script {
         answers: Mutex<VecDeque<Vec<u8>>>,
         pending: VecDeque<Vec<u8>>,
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+        closed: Arc<AtomicBool>,
     }
 
     impl ByteLink for Script {
-        fn send<'a>(&'a self, _: &'a [u8]) -> Operation<'a, ()> {
+        fn send<'a>(&'a self, bytes: &'a [u8]) -> Operation<'a, ()> {
+            self.sent.lock().unwrap().push(bytes.to_vec());
+            Box::pin(async { Ok(()) })
+        }
+
+        fn close(&mut self) -> Operation<'_, ()> {
+            self.closed.store(true, Ordering::SeqCst);
             Box::pin(async { Ok(()) })
         }
         // Takes data only when polled, as the ByteLink contract requires: a dropped
@@ -354,6 +413,119 @@ mod tests {
         }
     }
 
+    struct ClassicAdapter {
+        link: Mutex<Option<Script>>,
+    }
+
+    impl bluevia_core::classic::ClassicAdapter for ClassicAdapter {
+        fn paired(&self) -> Operation<'_, Vec<bluevia_core::classic::ClassicDevice>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn cached_services<'a>(
+            &'a self,
+            _: &'a str,
+            services: &'a [Uuid],
+        ) -> Operation<'a, Vec<Uuid>> {
+            Box::pin(async move {
+                Ok(services
+                    .iter()
+                    .copied()
+                    .filter(|s| *s == Uuid::from_u128(opo::SERVICE))
+                    .collect())
+            })
+        }
+
+        fn rfcomm_channel<'a>(&'a self, _: &'a str, service: Uuid) -> Operation<'a, Option<u8>> {
+            assert_eq!(
+                service,
+                Uuid::from_u128(opo::SERVICE),
+                "cached OPO service must be tried before Sony SDP lookups"
+            );
+            Box::pin(async { Ok(Some(1)) })
+        }
+
+        fn open_rfcomm<'a>(
+            &'a self,
+            _: &'a str,
+            service: Uuid,
+        ) -> Operation<'a, Box<dyn ByteLink>> {
+            assert_eq!(service, Uuid::from_u128(opo::SERVICE));
+            let link = self.link.lock().unwrap().take().unwrap();
+            Box::pin(async move { Ok(Box::new(link) as Box<dyn ByteLink>) })
+        }
+    }
+
+    #[test]
+    fn classic_reads_select_opo_send_only_queries_and_close_the_channel() {
+        for query in [Query::Battery, Query::Noise(None)] {
+            let (command, sequence, payload) = match query {
+                Query::Battery => (
+                    opo::command::BATTERY,
+                    opo::BATTERY_SEQUENCE,
+                    h("00 03 01 64 02 64 03 00"),
+                ),
+                Query::Noise(None) => (
+                    opo::command::TYPED_NOISE,
+                    opo::NOISE_QUERY_SEQUENCE,
+                    h("00 01 01 04"),
+                ),
+                _ => unreachable!(),
+            };
+            let reply = opo::Frame {
+                command: command | 0x8000,
+                sequence,
+                payload,
+            }
+            .encode()
+            .unwrap();
+            let sent = Arc::default();
+            let closed = Arc::default();
+            let adapter = ClassicAdapter {
+                link: Mutex::new(Some(Script {
+                    answers: Mutex::new(VecDeque::from([
+                        h("aa 10 00 00 00 81 23 09 00 00 ff 77 d0 ab 45 14 02 8e"),
+                        reply,
+                    ])),
+                    pending: VecDeque::new(),
+                    sent: Arc::clone(&sent),
+                    closed: Arc::clone(&closed),
+                })),
+            };
+            let cx = Context {
+                timer: &Clock,
+                limit: Duration::from_secs(5),
+                allow_writes: true,
+            };
+            let address = "00-00-5e-00-53-01";
+            match query {
+                Query::Battery => {
+                    let result = crate::classic::battery(&adapter, address, &cx)
+                        .now_or_never()
+                        .unwrap();
+                    assert_eq!(result.result.unwrap().components.len(), 3);
+                    result.cleanup.unwrap();
+                }
+                Query::Noise(None) => {
+                    let result = crate::classic::noise(&adapter, address, None, &cx)
+                        .now_or_never()
+                        .unwrap();
+                    assert_eq!(
+                        result.result.unwrap().mode.mode,
+                        Some(NoiseMode::Transparency)
+                    );
+                    result.cleanup.unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let requests = sent.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[0], opo::CAPABILITIES_QUERY);
+            assert_eq!(opo::Frame::decode(&requests[1]).unwrap().command, command);
+            assert!(closed.load(Ordering::SeqCst));
+        }
+    }
+
     #[test]
     fn pushes_during_a_request_reach_the_report_callback() {
         // Nord Buds 4 frames: capabilities reply, then a battery push before the reply.
@@ -363,6 +535,8 @@ mod tests {
         let mut link = Script {
             answers: Mutex::new(VecDeque::from([capabilities, [push, reply].concat()])),
             pending: VecDeque::new(),
+            sent: Arc::default(),
+            closed: Arc::default(),
         };
         let mut machine = OpoMachine::new(Duration::from_secs(5));
         let mut reports = Vec::new();

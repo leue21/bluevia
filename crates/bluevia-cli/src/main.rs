@@ -18,8 +18,17 @@ const EXIT_FAILURE: u8 = 1;
 const EXIT_USAGE: u8 = 2;
 const EXIT_PARTIAL: u8 = 3;
 
+fn main() -> ExitCode {
+    #[cfg(all(feature = "native", target_os = "macos"))]
+    {
+        bluevia_iobluetooth::with_main_run_loop(run_cli)
+    }
+    #[cfg(not(all(feature = "native", target_os = "macos")))]
+    run_cli()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn run_cli() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let options = match args::parse(argv.iter().cloned()) {
         Ok(Parsed::Run(options)) => options,

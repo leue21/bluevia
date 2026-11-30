@@ -1,6 +1,6 @@
 //! IOBluetooth on macOS. All IOBluetooth objects live on one worker thread, which also runs
-//! the run loop that delivers IOBluetooth's callbacks; async callers talk to it through
-//! commands and replies.
+//! a run loop; the process must also service its main run loop for native callbacks.
+//! Async callers talk to the worker through commands and replies.
 
 use crate::sync::{Answer, Inbox, Reply, reply};
 use bluevia_core::classic::{ClassicAdapter, ClassicDevice};
@@ -14,11 +14,10 @@ use objc2_io_bluetooth::{
     IOBluetoothDevice, IOBluetoothRFCOMMChannel, IOBluetoothRFCOMMChannelDelegate,
     IOBluetoothSDPUUID,
 };
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long one run-loop turn may block between command checks.
@@ -31,7 +30,7 @@ const OPEN_LIMIT: Duration = Duration::from_secs(12);
 /// What an RFCOMM delegate collects: the open status, then data and closure.
 struct DelegateState {
     inbox: Arc<Inbox>,
-    opened: Cell<Option<i32>>,
+    opened: Mutex<Option<i32>>,
 }
 
 define_class!(
@@ -51,7 +50,7 @@ define_class!(
             _channel: Option<&IOBluetoothRFCOMMChannel>,
             status: i32,
         ) {
-            self.ivars().opened.set(Some(status));
+            *self.ivars().opened.lock().unwrap() = Some(status);
         }
 
         #[unsafe(method(rfcommChannelData:data:length:))]
@@ -81,7 +80,7 @@ impl RfcommDelegate {
     fn new(inbox: Arc<Inbox>) -> Retained<Self> {
         let this = Self::alloc().set_ivars(DelegateState {
             inbox,
-            opened: Cell::new(None),
+            opened: Mutex::new(None),
         });
         // SAFETY: NSObject's designated initializer, called once on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
@@ -92,7 +91,7 @@ define_class!(
     /// Records the status of an asynchronous SDP query (`sdpQueryComplete:status:`).
     #[unsafe(super(NSObject))]
     #[name = "BlueviaSdpWaiter"]
-    #[ivars = Cell<Option<i32>>]
+    #[ivars = Mutex<Option<i32>>]
     struct SdpWaiter;
 
     unsafe impl NSObjectProtocol for SdpWaiter {}
@@ -100,14 +99,14 @@ define_class!(
     impl SdpWaiter {
         #[unsafe(method(sdpQueryComplete:status:))]
         fn sdp_query_complete(&self, _device: Option<&IOBluetoothDevice>, status: i32) {
-            self.ivars().set(Some(status));
+            *self.ivars().lock().unwrap() = Some(status);
         }
     }
 );
 
 impl SdpWaiter {
     fn new() -> Retained<Self> {
-        let this = Self::alloc().set_ivars(Cell::new(None));
+        let this = Self::alloc().set_ivars(Mutex::new(None));
         // SAFETY: NSObject's designated initializer, called once on a freshly allocated object.
         unsafe { msg_send![super(this), init] }
     }
@@ -177,6 +176,25 @@ fn run(commands: Receiver<Command>) {
         }
         turn(TURN);
     }
+}
+
+/// Runs a CLI task while the process's main thread services native callbacks.
+///
+/// Call this from the process's main thread. GUI applications already run a main loop.
+pub fn with_main_run_loop<T: Send + 'static>(task: impl FnOnce() -> T + Send + 'static) -> T {
+    assert!(
+        objc2::MainThreadMarker::new().is_some(),
+        "a native main loop requires the main thread"
+    );
+    let task = std::thread::Builder::new()
+        .name("bluevia-cli".into())
+        .spawn(task)
+        .expect("spawning the CLI task");
+    while !task.is_finished() {
+        turn(TURN);
+    }
+    task.join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// Runs the current thread's run loop once, for at most `limit`.
@@ -326,13 +344,13 @@ fn query_sdp(device: &IOBluetoothDevice) -> Result<()> {
         return Err(io_error("SDP query", status));
     }
     let deadline = Instant::now() + SDP_LIMIT;
-    while waiter.ivars().get().is_none() {
+    while waiter.ivars().lock().unwrap().is_none() {
         if Instant::now() >= deadline {
             return Err(Error::new(ErrorKind::Timeout, "SDP query did not complete"));
         }
         turn(TURN);
     }
-    match waiter.ivars().get() {
+    match *waiter.ivars().lock().unwrap() {
         Some(0) | None => Ok(()),
         Some(status) => Err(io_error("SDP query", status)),
     }
@@ -354,6 +372,9 @@ fn open_on(
     service: Uuid,
     was_connected: bool,
 ) -> Result<OpenLink> {
+    // A cached record can outlive the remote serial service's connection state. Apple
+    // recommends a fresh SDP query before opening; Enco Air4 opens after this refresh.
+    query_sdp(device)?;
     let Some(channel_id) = channel_id(device, service)? else {
         return Err(Error::new(
             ErrorKind::NotFound,
@@ -380,7 +401,7 @@ fn open_on(
     };
     let deadline = Instant::now() + OPEN_LIMIT;
     let opened = loop {
-        if let Some(status) = delegate.ivars().opened.get() {
+        if let Some(status) = *delegate.ivars().opened.lock().unwrap() {
             break Ok(status);
         }
         if Instant::now() >= deadline {

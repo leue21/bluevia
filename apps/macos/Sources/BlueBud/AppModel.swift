@@ -215,7 +215,14 @@ final class AppModel: ObservableObject {
             let device = try await bluevia.open(id: entry.id, transport: entry.transport)
             self.device = device
             device.subscribe(listener: StateRelay(model: self))
-            await read(device)
+            let answered = await read(device)
+            if !answered, entry.transport == .ble,
+               let classic = selectedGroup?.entries.first(where: {
+                   $0.transport == .classic && $0.connected && $0.supported
+               })
+            {
+                await open(classic, remember: false)
+            }
         } catch {
             message = Self.describe(error)
         }
@@ -235,14 +242,16 @@ final class AppModel: ObservableObject {
         self.state = state
     }
 
-    private func read(_ device: Device) async {
+    private func read(_ device: Device) async -> Bool {
         var notes: [String] = []
+        var answered = false
         for (feature, read) in [
             ("Battery", { _ = try await device.battery() }),
             ("Noise", { _ = try await device.noise(set: nil) }),
         ] as [(String, () async throws -> Void)] {
             do {
                 try await read()
+                answered = true
             } catch BlueviaError.Failed(.unsupported, _) {
                 // The device does not offer it; its section is simply not shown.
             } catch {
@@ -250,6 +259,7 @@ final class AppModel: ObservableObject {
             }
         }
         if !notes.isEmpty { message = notes.joined(separator: "\n") }
+        return answered
     }
 
     /// Sets the noise mode. Succeeds only when the device reports the new mode.

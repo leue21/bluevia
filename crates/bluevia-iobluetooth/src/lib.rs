@@ -11,4 +11,4 @@ mod sync;
 mod macos;
 
 #[cfg(target_os = "macos")]
-pub use macos::IoBluetoothAdapter;
+pub use macos::{IoBluetoothAdapter, with_main_run_loop};

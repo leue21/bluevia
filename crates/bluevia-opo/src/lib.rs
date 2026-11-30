@@ -64,11 +64,9 @@ const LAST: u8 = 3;
 pub const MAX_INNER: usize = 4096;
 const INNER_HEADER: usize = 5;
 
-/// The capability query exactly as sent and answered on hardware. Its trailing `0x12` lies
-/// outside the declared length (the reassembler skips it); it is kept because this byte
-/// sequence is the verified one. The reply payload is a status byte and a capability bitmap.
-pub const CAPABILITIES_QUERY: [u8; 10] =
-    [0xaa, 0x07, 0x00, 0x00, 0x00, 0x01, 0x23, 0x00, 0x00, 0x12];
+/// Capability query with an empty payload. A historical Nord Buds 4 capture included
+/// an extra byte outside the declared length; Enco Air4 silently rejects that padding.
+pub const CAPABILITIES_QUERY: [u8; 9] = [0xaa, 0x07, 0x00, 0x00, 0x00, 0x01, 0x23, 0x00, 0x00];
 pub const CAPABILITIES_SEQUENCE: u8 = 0x23;
 pub const BATTERY_SEQUENCE: u8 = 0x25;
 
@@ -576,9 +574,11 @@ mod tests {
                 actual: 8
             })
         ));
-        // The capability query's trailing byte lies outside its declared length.
+        // Bytes outside a frame's declared length are not part of the request.
+        let mut padded = CAPABILITIES_QUERY.to_vec();
+        padded.push(0x12);
         assert!(matches!(
-            Frame::decode(&CAPABILITIES_QUERY),
+            Frame::decode(&padded),
             Err(DecodeError::LengthMismatch { .. })
         ));
         let mut fragment = BATTERY_REPLY;
@@ -586,6 +586,13 @@ mod tests {
         assert_eq!(Frame::decode(&fragment), Err(DecodeError::Fragmented));
         let huge = Frame::new(0, 0, vec![0; MAX_INNER]);
         assert_eq!(huge.encode(), Err(DecodeError::PayloadTooLong(MAX_INNER)));
+    }
+
+    #[test]
+    fn capability_query_is_one_complete_frame_without_padding() {
+        let request = Frame::new(command::CAPABILITIES, CAPABILITIES_SEQUENCE, Vec::new());
+        assert_eq!(CAPABILITIES_QUERY.to_vec(), request.encode().unwrap());
+        assert_eq!(Frame::decode(&CAPABILITIES_QUERY).unwrap(), request);
     }
 
     #[test]

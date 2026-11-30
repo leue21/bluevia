@@ -39,9 +39,11 @@ pub trait ClassicDriver: Sync {
 
 static SONY: crate::drivers::sony::SonyDriver = crate::drivers::sony::SonyDriver;
 
+static OPO: crate::drivers::opo::OpoClassicDriver = crate::drivers::opo::OpoClassicDriver;
+
 /// Registered Classic drivers, most specific first.
-pub fn drivers() -> [&'static dyn ClassicDriver; 1] {
-    [&SONY]
+pub fn drivers() -> [&'static dyn ClassicDriver; 2] {
+    [&SONY, &OPO]
 }
 
 /// A Classic operation's result and the result of closing its channel.
@@ -98,30 +100,48 @@ pub(crate) async fn open(
 ) -> Result<(&'static dyn ClassicDriver, Box<dyn ByteLink>)> {
     let feature = feature.into();
     let mut looked_for = Vec::new();
-    for driver in drivers()
+    let candidates: Vec<_> = drivers()
         .into_iter()
         .filter(|d| feature.is_none_or(|f| d.offers(f)))
-    {
-        for service in driver.services() {
-            let channel = bounded(
+        .flat_map(|driver| {
+            driver
+                .services()
+                .into_iter()
+                .map(move |service| (driver, service))
+        })
+        .collect();
+    let services: Vec<_> = candidates.iter().map(|(_, service)| *service).collect();
+    let cached = bounded(
+        cx.timer,
+        cx.limit,
+        "read cached services",
+        adapter.cached_services(address, &services),
+    )
+    .await?;
+    // Avoid querying unrelated services before a service the OS already knows exists.
+    let ordered = candidates
+        .iter()
+        .filter(|(_, s)| cached.contains(s))
+        .chain(candidates.iter().filter(|(_, s)| !cached.contains(s)));
+    for &(driver, service) in ordered {
+        let channel = bounded(
+            cx.timer,
+            cx.limit,
+            "SDP service lookup",
+            adapter.rfcomm_channel(address, service),
+        )
+        .await?;
+        if channel.is_some() {
+            let link = bounded(
                 cx.timer,
                 cx.limit,
-                "SDP service lookup",
-                adapter.rfcomm_channel(address, service),
+                "RFCOMM open",
+                adapter.open_rfcomm(address, service),
             )
             .await?;
-            if channel.is_some() {
-                let link = bounded(
-                    cx.timer,
-                    cx.limit,
-                    "RFCOMM open",
-                    adapter.open_rfcomm(address, service),
-                )
-                .await?;
-                return Ok((driver, link));
-            }
-            looked_for.push(format!("{} {service}", driver.name()));
+            return Ok((driver, link));
         }
+        looked_for.push(format!("{} {service}", driver.name()));
     }
     Err(Error::new(
         ErrorKind::Unsupported,
