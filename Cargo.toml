@@ -41,3 +41,7 @@ unsafe_code = "forbid"
 # Release builds never run the check; skip it for objc2 in debug builds too.
 [profile.dev.package.objc2]
 debug-assertions = false
+
+# Released binaries: no debug symbols.
+[profile.release]
+strip = true

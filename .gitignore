@@ -7,3 +7,4 @@
 /apps/macos/Sources/BlueviaFFI/bluevia_ffi.swift
 /apps/macos/Sources/bluevia_ffiFFI/bluevia_ffiFFI.h
 /apps/macos/Sources/bluevia_ffiFFI/module.modulemap
+/dist/
