@@ -132,7 +132,7 @@ cargo run -p bluevia-cli --no-default-features -- --mock scan
 | --- | --- | --- | --- |
 | OnePlus Nord Buds 4 | `battery` (left, right, case, charging) | BLE, OPO service `0000079a-…`, no pairing | Hardware: capability and battery queries answered, buds out of and inside the open case; captures in the gitignored `captures/` |
 | OnePlus Nord Buds 4 | `gestures` (read only) | same | Query and 24-entry reply captured from HeyMelody on iOS, matched against its gesture screen; not yet sent by bluevia |
-| OnePlus Nord Buds 4 | `anc` (on, transparency, off) | same, no token | Frames captured from HeyMelody on iOS; bluevia set all three modes over BLE and read each back |
+| OnePlus Nord Buds 4 | `anc` (on, transparency, off) | same, no token | Frames captured from HeyMelody on iOS; bluevia set all three modes over BLE and read each back; their meaning checked against HeyMelody's display (2026-11-30) |
 | OnePlus Nord Buds 4 | `monitor`: live battery and noise mode, including the buds' own noise pushes (`0x0204`) | the identity macOS holds connected (shown as held in `scan`); another advertised identity connects but never answers | Hardware: battery and noise read in 0.6 s, each press-and-hold reported within milliseconds (sent twice by the buds, shown once) |
 | Sony WH-1000XM5 (and other Sony models) | `battery`, `anc` (noise cancelling, ambient sound, off) | RFCOMM on macOS, Sony service `956c7b26-…` (else `96cc203e-…`), paired device | None yet: built from PairFree's documented facts and tested against constructed frames only |
 
@@ -157,9 +157,14 @@ both inside the open case, and only the left bud inside:
 - A level byte's top bit means charging, per bud: `0xe4` (charging, 100 %) while
   that bud is in the case, `0x64` (100 %) while it is out.
 
-Noise control: the mode is set with `01` on, `02` transparency, `04` off, and
-reported with `01` on, `10` transparency, `04` off; bluevia has set each mode
-over BLE and read it back. Gestures: each entry is `side context gesture action`. Side `01`/`02` is
+Noise control: the mode is a bitmap of the mode's index. It is set with `02`
+noise cancelling, `04` transparency, `01` off, and reported with `10` noise
+cancelling (presumably the bit of the sub-mode the buds choose; `02` is also
+read as noise cancelling), `04` transparency, `01` off. Until 2026-11-30
+bluevia had noise cancelling and transparency swapped with off: each mode was
+set and read back consistently, but only the comparison with HeyMelody showed
+what the buds actually did. The values agree with PairFree's facts from
+HeyMelody's code. Gestures: each entry is `side context gesture action`. Side `01`/`02` is
 left/right; context `01` is "not in a call" and `06` "in a call". Gestures
 `01`-`03` are single/double/triple tap; `04` (press and hold) and `06` (touch
 and hold longer) are deduced from HeyMelody's screen order and call settings;

@@ -727,20 +727,22 @@ impl NoiseMode {
     /// Byte sent to set this mode (*observed* in HeyMelody traffic).
     pub fn set_byte(self) -> u8 {
         match self {
-            Self::On => 0x01,
-            Self::Transparency => 0x02,
-            Self::Off => 0x04,
+            Self::On => 0x02,
+            Self::Transparency => 0x04,
+            Self::Off => 0x01,
         }
     }
 
-    /// Mode for a byte the buds report (*observed*: each mode set by bluevia was read back
-    /// as `0x01` on, `0x10` transparency and `0x04` off). Transparency is set with `0x02`
-    /// but reported as `0x10`.
+    /// Mode for a byte the buds report. The byte is a bitmap of the mode's index (facts
+    /// from HeyMelody via PairFree; meanings *confirmed* against HeyMelody on Nord Buds 4,
+    /// 2026-11-30): `0x01` off, `0x04` transparency, and noise cancelling as `0x02` or, on
+    /// Nord Buds 4, `0x10` (*observed* after setting noise cancelling with `0x02`; presumably
+    /// the bit of the noise-cancelling sub-mode the buds choose). Other bits are unknown.
     pub fn from_reported(byte: u8) -> Option<Self> {
         match byte {
-            0x01 => Some(Self::On),
-            0x10 => Some(Self::Transparency),
-            0x04 => Some(Self::Off),
+            0x02 | 0x10 => Some(Self::On),
+            0x04 => Some(Self::Transparency),
+            0x01 => Some(Self::Off),
             _ => None,
         }
     }
@@ -868,16 +870,16 @@ mod noise_tests {
             hex("aa 09 00 00 0c 01 40 02 00 01 01")
         );
         assert_eq!(
-            noise_mode_set(NoiseMode::Transparency, NOISE_SET_SEQUENCE),
+            noise_mode_set(NoiseMode::On, NOISE_SET_SEQUENCE),
             hex("aa 0a 00 00 04 04 41 03 00 01 01 02")
         );
         assert_eq!(
-            noise_mode_set(NoiseMode::On, 0x43),
+            noise_mode_set(NoiseMode::Off, 0x43),
             hex("aa 0a 00 00 04 04 43 03 00 01 01 01")
         );
-        // Captured from HeyMelody: off with its own sequence number.
+        // Captured from HeyMelody: transparency with its own sequence number.
         assert_eq!(
-            noise_mode_set(NoiseMode::Off, 0xc1),
+            noise_mode_set(NoiseMode::Transparency, 0xc1),
             hex("aa 0a 00 00 04 04 c1 03 00 01 01 04")
         );
     }
@@ -887,10 +889,7 @@ mod noise_tests {
         let query = Frame::decode(&hex("aa 0b 00 00 0c 81 42 04 00 00 01 01 10")).unwrap();
         assert!(query.answers(command::TYPED_NOISE, 0x42));
         let mode = parse_noise_mode(&query.payload).unwrap();
-        assert_eq!(
-            NoiseMode::from_reported(mode),
-            Some(NoiseMode::Transparency)
-        );
+        assert_eq!(NoiseMode::from_reported(mode), Some(NoiseMode::On));
 
         let ack = Frame::decode(&hex("aa 08 00 00 04 84 41 01 00 00")).unwrap();
         assert!(ack.answers(command::SET_NOISE, NOISE_SET_SEQUENCE));
@@ -898,16 +897,13 @@ mod noise_tests {
     }
 
     #[test]
-    fn set_and_reported_bytes_differ_only_for_transparency() {
+    fn set_and_reported_bytes_differ_only_for_noise_cancelling() {
         for mode in NoiseMode::ALL {
-            let reported = if mode == NoiseMode::Transparency {
-                0x10
-            } else {
-                mode.set_byte()
-            };
-            assert_eq!(NoiseMode::from_reported(reported), Some(mode));
+            assert_eq!(NoiseMode::from_reported(mode.set_byte()), Some(mode));
         }
-        assert_eq!(NoiseMode::from_reported(0x02), None);
+        // Nord Buds 4 report noise cancelling, set with 0x02, as 0x10.
+        assert_eq!(NoiseMode::from_reported(0x10), Some(NoiseMode::On));
+        assert_eq!(NoiseMode::from_reported(0x08), None);
     }
 
     #[test]

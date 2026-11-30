@@ -275,7 +275,7 @@ mod tests {
         // Both updates arrive as one, newest state.
         assert_eq!(state.connection, Connection::Open);
         let noise = state.noise.unwrap();
-        assert_eq!(noise.value.mode, Some(NoiseMode::Transparency));
+        assert_eq!(noise.value.mode, Some(NoiseMode::On));
         assert_eq!(
             (noise.origin, noise.at),
             (Origin::Report, Duration::from_secs(1))

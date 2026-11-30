@@ -6,8 +6,10 @@
 //! sends the opening capability query.
 //!
 //! The frames and timing reproduce the exchanges verified on OnePlus Nord Buds 4: the
-//! capability query, then the request's frames, with a mode read-back 1 s after a noise
-//! change and, if the mode is not reported yet, once more 2 s later.
+//! capability query, then the request's frames. A noise change is confirmed by the buds'
+//! own noise push with the new mode (which HeyMelody traffic shows just before the
+//! acknowledgement); without one, by a mode read-back 1 s after the acknowledgement and,
+//! if the mode is not reported yet, once more 2 s later.
 
 use crate::{
     BatteryLevel, CAPABILITIES_QUERY, CAPABILITIES_SEQUENCE, Frame, GESTURE_SEQUENCE,
@@ -189,6 +191,8 @@ pub struct Session {
     request: Option<Request>,
     step: Option<Step>,
     deadline: Duration,
+    /// The last noise mode the buds pushed while a change was running.
+    noise_push: Option<u8>,
 }
 
 impl Session {
@@ -201,6 +205,7 @@ impl Session {
             request: None,
             step: None,
             deadline: Duration::ZERO,
+            noise_push: None,
         }
     }
 
@@ -225,6 +230,10 @@ impl Session {
         for frame in self.reassembler.feed(bytes) {
             if frame.command == command::NOTIFY {
                 if let Some(notification) = parse_notification(&frame.payload) {
+                    let pushed_mode = match notification {
+                        Notification::Noise(reported) => Some(reported),
+                        Notification::Battery(_) => None,
+                    };
                     actions.push(Action::Report(match notification {
                         Notification::Battery(levels) => Report::Battery {
                             levels,
@@ -232,6 +241,9 @@ impl Session {
                         },
                         Notification::Noise(reported) => Report::Noise { reported },
                     }));
+                    if let Some(reported) = pushed_mode {
+                        actions.extend(self.on_noise_push(reported));
+                    }
                 }
                 continue;
             }
@@ -273,6 +285,27 @@ impl Session {
         }
     }
 
+    /// A noise push confirms a running change to the same mode: at once while waiting
+    /// before the read-back, or with the acknowledgement when it comes first.
+    fn on_noise_push(&mut self, reported: u8) -> Vec<Action> {
+        match self.step {
+            Some(Step::SetAck { .. }) => {
+                self.noise_push = Some(reported);
+                Vec::new()
+            }
+            Some(Step::Settle {
+                target, previous, ..
+            }) if NoiseMode::from_reported(reported) == Some(target) => {
+                self.finish(Ok(Response::NoiseSet {
+                    previous,
+                    current: reported,
+                    changed: true,
+                }))
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn begin(&mut self, now: Duration) -> Vec<Action> {
         match self.request.expect("a request is running") {
             Request::Battery => self.send(Step::Battery, battery_query(), now),
@@ -305,6 +338,7 @@ impl Session {
     fn finish(&mut self, result: Result<Response, SessionError>) -> Vec<Action> {
         self.request = None;
         self.step = None;
+        self.noise_push = None;
         vec![Action::Done(result)]
     }
 
@@ -332,6 +366,16 @@ impl Session {
                 Err(error) => self.invalid("gesture reply", error.to_string(), &frame),
             },
             Step::SetAck { target, previous } => match parse_set_reply(&frame.payload) {
+                // The buds pushed the new mode before acknowledging (*observed*: HeyMelody
+                // traffic with Nord Buds 4, about 2 ms before the acknowledgement).
+                Ok(()) if self.noise_push.and_then(NoiseMode::from_reported) == Some(target) => {
+                    let current = self.noise_push.take().unwrap_or_default();
+                    self.finish(Ok(Response::NoiseSet {
+                        previous,
+                        current,
+                        changed: true,
+                    }))
+                }
                 Ok(()) => self.settle(
                     Step::Settle {
                         target,
@@ -362,14 +406,17 @@ impl Session {
                             changed: false,
                         }))
                     }
-                    NoiseRead::BeforeSet(target) => self.send(
-                        Step::SetAck {
-                            target,
-                            previous: reported,
-                        },
-                        noise_mode_set(target, NOISE_SET_SEQUENCE),
-                        now,
-                    ),
+                    NoiseRead::BeforeSet(target) => {
+                        self.noise_push = None;
+                        self.send(
+                            Step::SetAck {
+                                target,
+                                previous: reported,
+                            },
+                            noise_mode_set(target, NOISE_SET_SEQUENCE),
+                            now,
+                        )
+                    }
                     NoiseRead::Verify {
                         target, previous, ..
                     } if NoiseMode::from_reported(reported) == Some(target) => {
@@ -473,7 +520,7 @@ mod tests {
     fn set_noise_reproduces_the_verified_exchange() {
         let mut session = Session::new(LIMIT);
         let at = |ms: u64| Duration::from_millis(ms);
-        let mut sent = sends(&session.request(Request::SetNoise(NoiseMode::Transparency), at(0)));
+        let mut sent = sends(&session.request(Request::SetNoise(NoiseMode::On), at(0)));
         sent.extend(sends(&session.on_bytes(&h(CAPABILITIES_REPLY), at(40))));
         sent.extend(sends(
             &session.on_bytes(&h("aa 0b 00 00 0c 81 40 04 00 00 01 01 01"), at(80)),
@@ -507,7 +554,7 @@ mod tests {
     fn set_noise_reads_back_once_more_then_gives_up_without_resending() {
         let mut session = Session::new(LIMIT);
         let at = |ms: u64| Duration::from_millis(ms);
-        session.request(Request::SetNoise(NoiseMode::Off), at(0));
+        session.request(Request::SetNoise(NoiseMode::Transparency), at(0));
         session.on_bytes(&h(CAPABILITIES_REPLY), at(10));
         session.on_bytes(&h("aa 0b 00 00 0c 81 40 04 00 00 01 01 01"), at(20));
         session.on_bytes(&h("aa 08 00 00 04 84 41 01 00 00"), at(30));
@@ -522,14 +569,14 @@ mod tests {
         };
         assert_eq!(
             error.to_string(),
-            "buds acknowledged off but still report on"
+            "buds acknowledged transparency but still report off"
         );
     }
 
     #[test]
     fn no_set_when_the_mode_is_already_active() {
         let mut session = Session::new(LIMIT);
-        session.request(Request::SetNoise(NoiseMode::On), Duration::ZERO);
+        session.request(Request::SetNoise(NoiseMode::Off), Duration::ZERO);
         session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
         let finished =
             session.on_bytes(&h("aa 0b 00 00 0c 81 40 04 00 00 01 01 01"), Duration::ZERO);
@@ -571,6 +618,71 @@ mod tests {
         );
         // The session accepts a new request afterwards.
         assert!(!session.request(Request::Battery, LIMIT).is_empty());
+    }
+
+    const PUSH_NOISE_CANCELLING: &str = "aa 0b 00 00 04 02 00 04 00 03 01 01 10";
+    const SET_ACK: &str = "aa 08 00 00 04 84 41 01 00 00";
+
+    /// A session that read mode "off" and just sent the change to noise cancelling.
+    fn changing_to_noise_cancelling() -> Session {
+        let mut session = Session::new(LIMIT);
+        session.request(Request::SetNoise(NoiseMode::On), Duration::ZERO);
+        session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
+        let sent = session.on_bytes(
+            &h("aa 0b 00 00 0c 81 40 04 00 00 01 01 01"),
+            Duration::from_millis(50),
+        );
+        assert_eq!(sends(&sent), [h("aa 0a 00 00 04 04 41 03 00 01 01 02")]);
+        session
+    }
+
+    #[test]
+    fn a_push_before_the_acknowledgement_confirms_the_change_at_once() {
+        // HeyMelody traffic with Nord Buds 4: the push arrives about 2 ms before the
+        // acknowledgement, 0.6 to 0.9 s after the change.
+        let mut session = changing_to_noise_cancelling();
+        let mut bytes = h(PUSH_NOISE_CANCELLING);
+        bytes.extend(h(SET_ACK));
+        let actions = session.on_bytes(&bytes, Duration::from_millis(750));
+        assert!(sends(&actions).is_empty(), "no read-back: {actions:?}");
+        assert_eq!(
+            done(&actions),
+            Some(&Ok(Response::NoiseSet {
+                previous: 0x01,
+                current: 0x10,
+                changed: true
+            }))
+        );
+    }
+
+    #[test]
+    fn a_push_while_waiting_for_the_read_back_confirms_at_once() {
+        let mut session = changing_to_noise_cancelling();
+        let acked = session.on_bytes(&h(SET_ACK), Duration::from_millis(100));
+        assert_eq!(acked, [Action::WakeAt(Duration::from_millis(1100))]);
+        let actions = session.on_bytes(&h(PUSH_NOISE_CANCELLING), Duration::from_millis(300));
+        assert!(matches!(
+            done(&actions),
+            Some(Ok(Response::NoiseSet {
+                current: 0x10,
+                changed: true,
+                ..
+            }))
+        ));
+        // Nothing left to wake for.
+        assert!(session.on_time(Duration::from_millis(1100)).is_empty());
+    }
+
+    #[test]
+    fn a_push_of_another_mode_leaves_the_read_back() {
+        let mut session = changing_to_noise_cancelling();
+        let mut bytes = h("aa 0b 00 00 04 02 00 04 00 03 01 01 01");
+        bytes.extend(h(SET_ACK));
+        let actions = session.on_bytes(&bytes, Duration::from_millis(100));
+        assert!(done(&actions).is_none());
+        assert!(actions.contains(&Action::WakeAt(Duration::from_millis(1100))));
+        let verify = session.on_time(Duration::from_millis(1100));
+        assert_eq!(sends(&verify), [h("aa 09 00 00 0c 01 42 02 00 01 01")]);
     }
 
     #[test]
