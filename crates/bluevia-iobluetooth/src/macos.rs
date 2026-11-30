@@ -115,6 +115,11 @@ impl SdpWaiter {
 
 enum Command {
     Paired(Reply<Result<Vec<ClassicDevice>>>),
+    Cached {
+        address: String,
+        services: Vec<Uuid>,
+        reply: Reply<Result<Vec<Uuid>>>,
+    },
     Channel {
         address: String,
         service: Uuid,
@@ -189,6 +194,11 @@ fn turn(limit: Duration) {
 fn handle(command: Command, links: &mut HashMap<u64, OpenLink>, next_id: &mut u64) {
     match command {
         Command::Paired(reply) => reply.send(paired()),
+        Command::Cached {
+            address,
+            services,
+            reply,
+        } => reply.send(device(&address).and_then(|d| cached(&d, &services))),
         Command::Channel {
             address,
             service,
@@ -270,6 +280,20 @@ fn sdp_uuid(service: Uuid) -> Result<Retained<IOBluetoothSDPUUID>> {
     // length passed matches; IOBluetooth copies them.
     unsafe { IOBluetoothSDPUUID::uuidWithBytes_length(bytes.as_ptr().cast(), 16) }
         .ok_or_else(|| Error::new(ErrorKind::Backend, "could not create an SDP UUID"))
+}
+
+/// The services among `services` that the cached SDP records list. No query.
+fn cached(device: &IOBluetoothDevice, services: &[Uuid]) -> Result<Vec<Uuid>> {
+    let mut found = Vec::new();
+    for service in services {
+        let uuid = sdp_uuid(*service)?;
+        // SAFETY: a valid SDP UUID; reads the cached records only and returns nil when none
+        // matches.
+        if unsafe { device.getServiceRecordForUUID(Some(&uuid)) }.is_some() {
+            found.push(*service);
+        }
+    }
+    Ok(found)
 }
 
 /// The RFCOMM channel of `service`, from the cached SDP records or, if absent there, from a
@@ -448,6 +472,19 @@ pub struct IoBluetoothAdapter;
 impl ClassicAdapter for IoBluetoothAdapter {
     fn paired(&self) -> Operation<'_, Vec<ClassicDevice>> {
         Box::pin(ask(Command::Paired))
+    }
+
+    fn cached_services<'a>(
+        &'a self,
+        address: &'a str,
+        services: &'a [Uuid],
+    ) -> Operation<'a, Vec<Uuid>> {
+        let (address, services) = (address.to_owned(), services.to_vec());
+        Box::pin(ask(move |reply| Command::Cached {
+            address,
+            services,
+            reply,
+        }))
     }
 
     fn rfcomm_channel<'a>(&'a self, address: &'a str, service: Uuid) -> Operation<'a, Option<u8>> {

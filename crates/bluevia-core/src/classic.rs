@@ -21,6 +21,18 @@ pub struct ClassicDevice {
 pub trait ClassicAdapter: Send + Sync {
     fn paired(&self) -> Operation<'_, Vec<ClassicDevice>>;
 
+    /// Which of `services` the OS's cached service records list for the device, from its
+    /// last service query. Never contacts the device; an adapter without a cache returns
+    /// none.
+    fn cached_services<'a>(
+        &'a self,
+        address: &'a str,
+        services: &'a [Uuid],
+    ) -> Operation<'a, Vec<Uuid>> {
+        let _ = (address, services);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// The RFCOMM channel of `service` on the device, `None` when it does not offer it.
     /// May query the device over SDP, which connects to it.
     fn rfcomm_channel<'a>(&'a self, address: &'a str, service: Uuid) -> Operation<'a, Option<u8>>;

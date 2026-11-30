@@ -160,13 +160,51 @@ pub async fn paired(
     bounded(timer, limit, "list paired devices", adapter.paired()).await
 }
 
+/// A paired Classic device and the driver that serves it, if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassicEntry {
+    pub device: ClassicDevice,
+    /// The first registered Classic driver whose service the OS's cached service records
+    /// list for the device; `None` when no driver's service is cached (the device was never
+    /// queried, or bluevia does not support it).
+    pub driver: Option<&'static str>,
+}
+
 /// Every device bluevia can reach, for one overview (such as a GUI's device list).
 #[derive(Debug, Default)]
 pub struct Listing {
     /// Advertising and OS-held BLE devices.
     pub ble: Vec<Advertisement>,
     /// Paired Classic devices.
-    pub classic: Vec<ClassicDevice>,
+    pub classic: Vec<ClassicEntry>,
+}
+
+/// The paired Classic devices with the driver for each, from cached service records only.
+pub async fn classic_entries(
+    adapter: &dyn ClassicAdapter,
+    timer: &dyn Timer,
+    limit: Duration,
+) -> Result<Vec<ClassicEntry>> {
+    let mut entries = Vec::new();
+    for device in paired(adapter, timer, limit).await? {
+        let mut driver = None;
+        for candidate in crate::classic::drivers() {
+            let services = candidate.services();
+            let cached = bounded(
+                timer,
+                limit,
+                "read cached services",
+                adapter.cached_services(&device.address, &services),
+            )
+            .await?;
+            if !cached.is_empty() {
+                driver = Some(candidate.name());
+                break;
+            }
+        }
+        entries.push(ClassicEntry { device, driver });
+    }
+    Ok(entries)
 }
 
 /// What the OS holds right now, without scanning: BLE devices it is connected to and
@@ -190,7 +228,7 @@ pub async fn held(
         merge_held(&mut listing.ble, held);
     }
     if let Some(adapter) = classic {
-        listing.classic = paired(adapter, timer, limit).await?;
+        listing.classic = classic_entries(adapter, timer, limit).await?;
     }
     Ok(listing)
 }
@@ -208,7 +246,7 @@ pub async fn list(
         listing.ble = nearby(adapter, &ScanFilter::default(), None, window, timer, limit).await?;
     }
     if let Some(adapter) = classic {
-        listing.classic = paired(adapter, timer, limit).await?;
+        listing.classic = classic_entries(adapter, timer, limit).await?;
     }
     Ok(listing)
 }
@@ -249,6 +287,16 @@ mod tests {
                 }])
             })
         }
+        /// Its service records list Sony's table set 2 service.
+        fn cached_services<'a>(
+            &'a self,
+            _: &'a str,
+            services: &'a [Uuid],
+        ) -> Operation<'a, Vec<Uuid>> {
+            let sony = Uuid::from_u128(bluevia_sony::SERVICE_SET_2);
+            let found = services.iter().copied().filter(|s| *s == sony).collect();
+            Box::pin(async move { Ok(found) })
+        }
         fn rfcomm_channel<'a>(&'a self, _: &'a str, _: Uuid) -> Operation<'a, Option<u8>> {
             unreachable!("discovery never looks up services")
         }
@@ -275,7 +323,11 @@ mod tests {
         .unwrap();
         assert_eq!(listing.ble.len(), 1);
         assert_eq!(listing.ble[0].id.0, "mock:battery");
-        assert_eq!(listing.classic[0].name.as_deref(), Some("WH-1000XM5"));
+        assert_eq!(
+            listing.classic[0].device.name.as_deref(),
+            Some("WH-1000XM5")
+        );
+        assert_eq!(listing.classic[0].driver, Some("sony"));
 
         let named = block_on(nearby(
             &adapter,

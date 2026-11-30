@@ -172,7 +172,9 @@ final class AppModel: ObservableObject {
         }
         var named: [String: [DeviceEntry]] = [:]
         var unnamed: [DeviceGroup] = []
-        for entry in entries {
+        // Classic devices no bluevia driver serves (AirPods, a watch, a phone) are left out;
+        // BLE devices stay, since their protocol is only known once connected.
+        for entry in entries where entry.supported {
             if let name = entry.name {
                 named[name, default: []].append(entry)
             } else {

@@ -103,6 +103,9 @@ pub struct DeviceEntry {
     pub transport: Transport,
     /// The OS holds a connection to it (for example for audio).
     pub connected: bool,
+    /// Whether a bluevia driver may serve it: always for BLE (known only once connected);
+    /// for Classic, when the OS's cached service records list a supported service.
+    pub supported: bool,
     pub rssi: Option<i16>,
 }
 
@@ -533,14 +536,16 @@ fn entries(listing: discovery::Listing) -> Vec<DeviceEntry> {
             name: ad.name,
             transport: Transport::Ble,
             connected: ad.system_connected,
+            supported: true,
             rssi: ad.rssi,
         })
         .collect();
-    entries.extend(listing.classic.into_iter().map(|d| DeviceEntry {
-        id: d.address,
-        name: d.name,
+    entries.extend(listing.classic.into_iter().map(|e| DeviceEntry {
+        id: e.device.address,
+        name: e.device.name,
         transport: Transport::Classic,
-        connected: d.connected,
+        connected: e.device.connected,
+        supported: e.driver.is_some(),
         rssi: None,
     }));
     entries
