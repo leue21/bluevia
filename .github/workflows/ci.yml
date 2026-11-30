@@ -8,8 +8,7 @@ on:
 permissions:
   contents: read
 
-# A newer push supersedes a run that is still going, so the single
-# self-hosted runner does not work through a backlog.
+# A newer push supersedes a run that is still going.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -20,17 +19,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The runner follows the repository's visibility. Private: only the
-        # self-hosted Pi, since hosted minutes are not available. Public:
-        # GitHub-hosted runners only, so outside pull requests never run on
-        # the Pi. macOS also builds the IOBluetooth (Classic Bluetooth) code.
-        os: ${{ fromJSON(github.event.repository.private && '["raspberry2"]' || '["ubuntu-latest", "macos-latest"]') }}
-    # raspberry2: ARM64, Debian 13; user gh-runner, no sudo, outbound HTTPS
-    # only; libdbus-1-dev is preinstalled there.
-    runs-on: ${{ matrix.os == 'raspberry2' && fromJSON('["self-hosted", "raspberry2"]') || matrix.os }}
-    # One Pi runner: a hung job would otherwise block CI for hours. A cold
-    # build on the Pi takes far longer than an incremental one.
-    timeout-minutes: ${{ matrix.os == 'raspberry2' && 60 || 30 }}
+        # Linux builds the BlueZ backend; macOS also builds the IOBluetooth
+        # (Classic Bluetooth) code, which exists only there.
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
@@ -42,33 +35,16 @@ jobs:
 
       # The BlueZ backend (bluer, via bluest) links libdbus.
       - name: Install D-Bus headers
-        if: matrix.os == 'ubuntu-latest'
+        if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q libdbus-1-dev pkg-config
 
-      # On the Pi, rustup lives in gh-runner's home and build output stays
-      # outside the workspace (which checkout cleans), so later runs build
-      # incrementally. Hosted runners have rustup preinstalled. The toolchain
-      # always comes from rust-toolchain.toml.
-      - name: Set up Rust (Pi)
-        if: matrix.os == 'raspberry2'
-        run: |
-          if [ ! -x "$HOME/.cargo/bin/rustup" ]; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --profile minimal --default-toolchain none --no-modify-path
-          fi
-          echo "$HOME/.cargo/bin" >>"$GITHUB_PATH"
-          echo "CARGO_TARGET_DIR=$HOME/.cache/bluevia/target" >>"$GITHUB_ENV"
-          "$HOME/.cargo/bin/rustup" toolchain install
-          "$HOME/.cargo/bin/rustup" show active-toolchain
-
-      - name: Set up Rust (hosted)
-        if: matrix.os != 'raspberry2'
+      # rustup is preinstalled; the toolchain comes from rust-toolchain.toml.
+      - name: Set up Rust
         run: |
           rustup toolchain install
           rustup show active-toolchain
 
       - name: Cache Cargo
-        if: matrix.os != 'raspberry2'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # fmt check, clippy -D warnings, build, tests, tests without the native backend

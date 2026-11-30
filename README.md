@@ -293,11 +293,10 @@ CoreBluetooth, IOBluetooth and Foundation frameworks.
 ## Continuous integration
 
 `.github/workflows/ci.yml` runs `make check` on every push to `main` and every
-pull request. The runner follows the repository's visibility: while private,
-the self-hosted `raspberry2` (Linux ARM64, `libdbus-1-dev` preinstalled); once
-public, GitHub-hosted Ubuntu and macOS runners only, so outside pull requests
-never run on the Pi. macOS also builds the IOBluetooth (Classic Bluetooth)
-code. The toolchain comes from `rust-toolchain.toml`.
+pull request, on GitHub-hosted Ubuntu and macOS runners. Linux installs
+`libdbus-1-dev` for the BlueZ backend; macOS also builds the IOBluetooth
+(Classic Bluetooth) code. The toolchain comes from `rust-toolchain.toml`. The
+macOS app (BlueBud) is not built in CI.
 
 `third_party/bluer` is bluer 0.16.1, the BlueZ binding Bluest 0.6.9 requires
 on Linux, with twelve one-line fixes so it compiles with Rust 1.100.1. See
