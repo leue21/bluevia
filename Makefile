@@ -2,6 +2,7 @@ CARGO ?= cargo
 
 .PHONY: check build test fmt bindings
 check:
+	python3 -m unittest discover -s scripts/tests
 	$(CARGO) fmt --all -- --check
 	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
 	$(CARGO) build --workspace --locked

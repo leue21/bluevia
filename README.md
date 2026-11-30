@@ -4,6 +4,27 @@ A Rust foundation for Bluetooth device tooling, independent of headphone brands
 and application UIs. This first increment implements BLE central/GATT access.
 It is not a Bluetooth stack or a headphone driver.
 
+## Install
+
+Homebrew (Apple Silicon macOS, x86_64/ARM64 Linux):
+
+```sh
+brew install leue21/tap/bluevia
+```
+
+Or install the latest release to `~/.local/bin` without sudo:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/leue21/bluevia/main/install.sh | sh
+```
+
+The installer verifies the archive against the release's `SHA256SUMS`. Requires
+`curl`, `tar`, and `sha256sum` or `shasum`; add `~/.local/bin` to `PATH` if needed.
+To pin a version, download `install.sh` and run `sh install.sh v0.1.0`.
+Linux requires GNU libc, BlueZ and `libdbus-1.so.3` (Debian/Ubuntu:
+`sudo apt-get install bluez libdbus-1-3`). The installer does not install system
+packages. Intel Macs can build from source.
+
 ## Run
 
 Rust 1.100.1 is pinned in `rust-toolchain.toml`. Cargo through rustup selects it;
@@ -309,6 +330,18 @@ the binary needs the D-Bus library (`libdbus-1-3`), which BlueZ systems have.
 `scripts/package.sh <target>` builds the same archive locally. Intel Macs get no
 prebuilt binary (v0.1.0 still has one); `cargo install --git
 https://github.com/leue21/bluevia bluevia-cli` builds it there.
+
+After publication, the `homebrew` release job regenerates `Formula/bluevia.rb`
+in `leue21/homebrew-tap` from the published checksums. Configure the repository
+secret `HOMEBREW_TAP_TOKEN` with a fine-grained token granting **Contents: write**
+on that tap. The default `GITHUB_TOKEN` cannot write to another repository.
+The tap must permit the token to push to its default branch. A failed tap update
+does not remove the published release; rerun the failed job after fixing access.
+Generate a formula locally with:
+
+```sh
+python3 scripts/homebrew-formula.py 0.1.0 /path/to/SHA256SUMS > bluevia.rb
+```
 
 ## Continuous integration
 
