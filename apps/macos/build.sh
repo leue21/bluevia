@@ -24,6 +24,14 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$(swift build -c release --show-bin-path)/BlueviaApp" "$APP/Contents/MacOS/Bluevia"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-# Ad-hoc signature so macOS can attribute the Bluetooth permission to the app.
-codesign --force --sign - "$APP"
-echo "built $APP"
+# macOS keys the Bluetooth permission to the app's signature. An ad-hoc signature changes
+# with every build, so the permission would be asked again; a development certificate
+# keeps it. SIGN_IDENTITY overrides the choice ("-" for ad hoc).
+IDENTITY=${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
+    | awk '/"Apple Development: /{print $2; exit}')}
+codesign --force --sign "${IDENTITY:--}" "$APP"
+if [ "${IDENTITY:--}" = "-" ]; then
+    echo "built $APP (ad hoc: macOS asks for Bluetooth again after each build)"
+else
+    echo "built $APP (signed with a development certificate)"
+fi

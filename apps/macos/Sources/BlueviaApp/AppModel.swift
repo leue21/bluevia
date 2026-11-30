@@ -22,9 +22,13 @@ final class AppModel: ObservableObject {
     @Published var devices: [DeviceEntry] = []
     @Published var scanning = false
     @Published var selected: DeviceEntry?
+    /// Whether the open device's details are shown; collapsing keeps it connected.
+    @Published var expanded = true
     @Published var state: State?
     /// A noise change is running; the control waits for the device's confirmation.
     @Published var settingNoise = false
+    /// The mode just chosen, shown until the device confirms it or the change fails.
+    @Published var pendingNoise: NoiseMode?
     @Published var message: String?
 
     let isMock: Bool
@@ -70,6 +74,7 @@ final class AppModel: ObservableObject {
         guard let bluevia else { return }
         close()
         selected = entry
+        expanded = true
         message = nil
         do {
             let device = try await bluevia.open(id: entry.id, transport: entry.transport)
@@ -83,8 +88,18 @@ final class AppModel: ObservableObject {
 
     private func read(_ device: Device) async {
         var notes: [String] = []
-        do { _ = try await device.battery() } catch { notes.append("Battery: \(Self.describe(error))") }
-        do { _ = try await device.noise(set: nil) } catch { notes.append("Noise: \(Self.describe(error))") }
+        for (feature, read) in [
+            ("Battery", { _ = try await device.battery() }),
+            ("Noise", { _ = try await device.noise(set: nil) }),
+        ] as [(String, () async throws -> Void)] {
+            do {
+                try await read()
+            } catch BlueviaError.Failed(.unsupported, _) {
+                // The device does not offer it; its section is simply not shown.
+            } catch {
+                notes.append("\(feature): \(Self.describe(error))")
+            }
+        }
         if !notes.isEmpty { message = notes.joined(separator: "\n") }
     }
 
@@ -92,7 +107,11 @@ final class AppModel: ObservableObject {
     func setNoise(_ mode: NoiseMode) async {
         guard let device, !settingNoise else { return }
         settingNoise = true
-        defer { settingNoise = false }
+        pendingNoise = mode
+        defer {
+            settingNoise = false
+            pendingNoise = nil
+        }
         do {
             _ = try await device.noise(set: mode)
             message = nil

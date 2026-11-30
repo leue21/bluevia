@@ -494,8 +494,21 @@ impl Bluevia {
                 if let Some(adapter) = ble.lock().unwrap_or_else(|p| p.into_inner()).clone() {
                     return Ok(adapter);
                 }
-                let adapter: Arc<dyn Adapter> =
-                    Arc::new(self.spawn(bluevia_bluest::BluestAdapter::new()).await??);
+                // CoreBluetooth reports nothing until the app may use Bluetooth, and the
+                // adapter waits for that; bound it so a missing permission is an error.
+                let opened = self
+                    .spawn(async {
+                        tokio::time::timeout(LIMIT, bluevia_bluest::BluestAdapter::new()).await
+                    })
+                    .await?;
+                let adapter: Arc<dyn Adapter> = Arc::new(opened.map_err(|_| {
+                    failed(
+                        ErrorKind::Unavailable,
+                        "Bluetooth did not become available within 10 s. Check that Bluetooth \
+                         is on and that Bluevia may use it (System Settings > Privacy & \
+                         Security > Bluetooth).",
+                    )
+                })??);
                 *ble.lock().unwrap_or_else(|p| p.into_inner()) = Some(adapter.clone());
                 Ok(adapter)
             }
