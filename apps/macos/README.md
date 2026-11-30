@@ -1,22 +1,34 @@
-# Bluevia for macOS
+<img src="Resources/AppIcon.svg" width="128" alt="BlueBud icon: a white earbud with a green sprout on blue">
 
-A menu-bar app on top of `bluevia-ffi`: it lists BLE and paired Classic devices, keeps
+# BlueBud for macOS
+
+BlueBud is a menu-bar app on top of `bluevia-ffi`: it lists BLE and paired Classic devices, keeps
 one open, and shows its battery and noise-control mode live, including changes the device
 reports on its own (marked "reported by the device"). Choosing a noise mode is the only
 write; it counts only when the device reports the new mode.
 
 ```sh
-./build.sh                               # Rust library, bindings, app -> build/Bluevia.app
-open build/Bluevia.app                   # real Bluetooth; macOS asks for permission once
-open build/Bluevia.app --args --mock     # the demo device, no Bluetooth
+./build.sh                               # Rust library, bindings, app -> build/BlueBud.app
+open build/BlueBud.app                   # real Bluetooth; macOS asks for permission once
+open build/BlueBud.app --args --mock     # the demo device, no Bluetooth
 ```
+
+BlueBud is the app's name; the CLI and the libraries stay `bluevia`.
 
 Needs macOS 14 and the Swift toolchain (Xcode or the Command Line Tools). The build is
 SwiftPM plus a bundle step, no Xcode project: `build.sh` runs `cargo build --release -p
 bluevia-ffi`, generates the Swift bindings into `Sources/BlueviaFFI` and
-`Sources/bluevia_ffiFFI` (not committed), builds the app with `swift build`, assembles the
-bundle with `Resources/Info.plist` (menu-bar only, Bluetooth usage text) and signs it
-ad hoc. It is not notarized.
+`Sources/bluevia_ffiFFI` (not committed), builds the app with `swift build` and assembles
+the bundle with `Resources/Info.plist` (menu-bar only, Bluetooth usage text). It signs
+with an installed Apple Development certificate, so the Bluetooth permission survives
+rebuilds, and ad hoc otherwise (`SIGN_IDENTITY` overrides). It is not notarized.
 
-State: builds and starts; the window and the native backends are not yet checked on
-hardware. CI does not build the app.
+Devices macOS connects show as connected within about 5 s (an OS query, no scan);
+devices opened by hand are remembered and opened automatically when macOS connects them.
+Classic devices no bluevia driver serves are hidden.
+
+The icon (variant A1, "bud with a sprout") is drawn in `Resources/AppIcon.svg`;
+`make-icon.sh` regenerates the committed `Resources/AppIcon.icns` from it (needs
+`rsvg-convert`). The menu-bar icon is the same bud as an outline, drawn in code
+(`MenuBarIcon.swift`) as a template image. Checked on hardware with OnePlus Nord
+Buds 4; CI does not build the app.

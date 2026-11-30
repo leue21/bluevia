@@ -1,6 +1,7 @@
 // swift-tools-version: 6.0
-// The bluevia menu-bar app. Build it with ./build.sh, which generates the Rust bindings
-// into Sources/BlueviaFFI and Sources/bluevia_ffiFFI first and then assembles Bluevia.app.
+// BlueBud, the menu-bar app on bluevia. Build it with ./build.sh, which generates the Rust
+// bindings into Sources/BlueviaFFI and Sources/bluevia_ffiFFI first and then assembles
+// BlueBud.app.
 
 import Foundation
 import PackageDescription
@@ -12,7 +13,7 @@ let rustLibrary = URL(fileURLWithPath: #filePath)
     .standardizedFileURL.path
 
 let package = Package(
-    name: "Bluevia",
+    name: "BlueBud",
     platforms: [.macOS(.v14)],
     targets: [
         // The C header and module map UniFFI generates.
@@ -29,7 +30,7 @@ let package = Package(
             ]
         ),
         .executableTarget(
-            name: "BlueviaApp",
+            name: "BlueBud",
             dependencies: ["BlueviaFFI"]
         ),
     ],

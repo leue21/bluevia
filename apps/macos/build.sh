@@ -1,7 +1,7 @@
 #!/bin/sh
-# Builds Bluevia.app: the Rust library, its Swift bindings, the Swift app, the bundle.
-#   ./build.sh            release build into build/Bluevia.app
-#   open build/Bluevia.app --args --mock   runs with the demo device
+# Builds BlueBud.app: the Rust library, its Swift bindings, the Swift app, the bundle.
+#   ./build.sh            release build into build/BlueBud.app
+#   open build/BlueBud.app --args --mock   runs with the demo device
 set -eu
 cd "$(dirname "$0")"
 ROOT=../..
@@ -17,12 +17,13 @@ cp "$GENERATED/bluevia_ffi.swift" Sources/BlueviaFFI/bluevia_ffi.swift
 cp "$GENERATED/bluevia_ffiFFI.h" Sources/bluevia_ffiFFI/bluevia_ffiFFI.h
 cp "$GENERATED/bluevia_ffiFFI.modulemap" Sources/bluevia_ffiFFI/module.modulemap
 
-swift build -c release --product BlueviaApp
+swift build -c release --product BlueBud
 
-APP=build/Bluevia.app
+APP=build/BlueBud.app
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
-cp "$(swift build -c release --show-bin-path)/BlueviaApp" "$APP/Contents/MacOS/Bluevia"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp "$(swift build -c release --show-bin-path)/BlueBud" "$APP/Contents/MacOS/BlueBud"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 # macOS keys the Bluetooth permission to the app's signature. An ad-hoc signature changes
 # with every build, so the permission would be asked again; a development certificate

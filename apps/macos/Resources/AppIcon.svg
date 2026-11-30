@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- BlueBud app icon, "bud with a sprout" (2026-11-30): an in-ear bud seen from the front,
+       its ear tip forward and a vertical stem (a diagonal one read as a magnifying glass),
+       with a sprout on top. The rounded square follows the macOS icon grid: 824 px on a
+       1024 px canvas. -->
+  <title>BlueBud</title>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#2563EB"/>
+  <path d="M622 304 Q636 248 674 202" fill="none" stroke="#86EFAC" stroke-width="30" stroke-linecap="round"/>
+  <path d="M674 202 Q754 122 852 162 Q780 260 674 202 Z" fill="#86EFAC"/>
+  <path d="M674 202 Q612 106 520 126 Q570 218 674 202 Z" fill="#86EFAC"/>
+  <rect x="556" y="560" width="112" height="306" rx="52" fill="#FFFFFF"/>
+  <ellipse cx="604" cy="472" rx="214" ry="176" transform="rotate(-14 604 472)" fill="#FFFFFF"/>
+  <ellipse cx="428" cy="566" rx="126" ry="134" fill="#BFDBFE"/>
+  <ellipse cx="400" cy="594" rx="50" ry="58" fill="#1D4ED8"/>
+</svg>

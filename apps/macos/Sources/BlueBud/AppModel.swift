@@ -87,7 +87,15 @@ final class AppModel: ObservableObject {
         let arguments = ProcessInfo.processInfo.arguments
         isMock = arguments.contains("--mock")
             || ProcessInfo.processInfo.environment["BLUEVIA_MOCK"] == "1"
-        remembered = Set(UserDefaults.standard.stringArray(forKey: Self.rememberedKey) ?? [])
+        var stored = UserDefaults.standard.stringArray(forKey: Self.rememberedKey) ?? []
+        if stored.isEmpty,
+           let earlier = UserDefaults(suiteName: "app.bluevia.menubar")?.stringArray(forKey: Self.rememberedKey)
+        {
+            // The app was called Bluevia (bundle app.bluevia.menubar) until 2026-11-30.
+            stored = earlier
+            UserDefaults.standard.set(earlier, forKey: Self.rememberedKey)
+        }
+        remembered = Set(stored)
         do {
             bluevia = isMock ? try Bluevia.mock() : try Bluevia.native()
         } catch {

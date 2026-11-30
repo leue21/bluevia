@@ -10,7 +10,7 @@ struct ContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Bluevia")
+            Text("BlueBud")
                 .font(.headline)
                 .padding(.horizontal, 14)
                 .padding(.top, 12)
@@ -37,7 +37,7 @@ struct ContentView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 2)
             }
-            MenuRow("Quit Bluevia") { NSApplication.shared.terminate(nil) }
+            MenuRow("Quit BlueBud") { NSApplication.shared.terminate(nil) }
                 .keyboardShortcut("q")
                 .padding(.bottom, 6)
         }

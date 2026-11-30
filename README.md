@@ -273,11 +273,12 @@ user toolchain unchanged. While those temporary directories remain available:
 RUSTUP_HOME=/tmp/bluevia-rustup CARGO_HOME=/tmp/bluevia-cargo make check CARGO='cargo +stable'
 ```
 
-## macOS app
+## macOS app: BlueBud
 
-`apps/macos` is a SwiftUI menu-bar app on `bluevia-ffi`: device list, live battery and
-noise mode, noise switching. `apps/macos/build.sh` builds `Bluevia.app`; `--mock` runs
-it with the demo device. See [apps/macos/README.md](apps/macos/README.md).
+`apps/macos` is BlueBud, a SwiftUI menu-bar app on `bluevia-ffi`: device list, live
+battery and noise mode, noise switching, connected devices opened automatically.
+`apps/macos/build.sh` builds `BlueBud.app`; `--mock` runs it with the demo device. See
+[apps/macos/README.md](apps/macos/README.md).
 
 ## Swift bindings
 

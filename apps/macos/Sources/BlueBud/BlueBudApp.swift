@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct BlueviaMenuBarApp: App {
+struct BlueBudApp: App {
     @StateObject private var model = AppModel()
 
     var body: some Scene {
@@ -9,10 +9,14 @@ struct BlueviaMenuBarApp: App {
             ContentView(model: model)
         } label: {
             if let title = model.batteryTitle {
-                Label(title, systemImage: "headphones")
-                    .labelStyle(.titleAndIcon)
+                Label {
+                    Text(title)
+                } icon: {
+                    Image(nsImage: MenuBarIcon.image)
+                }
+                .labelStyle(.titleAndIcon)
             } else {
-                Image(systemName: "headphones")
+                Image(nsImage: MenuBarIcon.image)
             }
         }
         .menuBarExtraStyle(.window)
