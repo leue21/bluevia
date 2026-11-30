@@ -46,23 +46,24 @@ struct ContentView: View {
         // height of the longer device list and centers the shorter view in it.
         .fixedSize(horizontal: false, vertical: true)
         .fitWindowHeight()
-        .task { if model.devices.isEmpty { await model.refresh() } }
+        // A full scan the first time; afterwards only macOS's held devices, which is instant.
+        .task { if model.groups.isEmpty { await model.refresh() } else { await model.pollHeld() } }
     }
 
     /// Named devices, connected ones first; unnamed BLE devices only on request.
-    private var shown: [DeviceEntry] {
-        let named = model.devices.filter { $0.name != nil || $0.id == model.selected?.id }
-        return showAll ? model.devices : named
+    private var shown: [DeviceGroup] {
+        let named = model.groups.filter { $0.name != nil || $0.contains(model.selected) }
+        return showAll ? model.groups : named
     }
 
     @ViewBuilder
     private var devices: some View {
-        let hidden = model.devices.count - shown.count
+        let hidden = model.groups.count - shown.count
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(shown, id: \.id) { entry in
-                    DeviceRow(model: model, entry: entry)
-                    if model.selected?.id == entry.id && model.expanded {
+                ForEach(shown) { group in
+                    DeviceRow(model: model, group: group)
+                    if group.contains(model.selected) && model.expanded {
                         DeviceDetails(model: model)
                     }
                 }
@@ -82,10 +83,11 @@ struct ContentView: View {
 
 struct DeviceRow: View {
     @ObservedObject var model: AppModel
-    let entry: DeviceEntry
+    let group: DeviceGroup
     @State private var hovering = false
 
-    private var isOpen: Bool { model.selected?.id == entry.id }
+    private var entry: DeviceEntry { group.primary }
+    private var isOpen: Bool { group.contains(model.selected) }
 
     /// A Classic device must be connected: opening an absent one only pages it until the
     /// lookup times out.
@@ -109,7 +111,7 @@ struct DeviceRow: View {
                 }
                 .frame(width: 28, height: 28)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(entry.name ?? entry.id)
+                    Text(group.name ?? entry.id)
                         .lineLimit(1)
                         .foregroundStyle(openable ? .primary : .secondary)
                     if isOpen, let line = batteryLine {
@@ -139,11 +141,13 @@ struct DeviceRow: View {
     }
 
     private var subtitle: String {
-        switch (entry.transport, entry.connected) {
-        case (.ble, true): return "Connected"
+        let auto = model.isRemembered(group) ? " · opens automatically" : ""
+        switch (entry.transport, group.connected) {
+        case (.ble, true) where isOpen && model.state?.link == .closed: return "Reconnecting…"
+        case (.ble, true): return "Connected" + auto
         case (.ble, false): return "Nearby"
-        case (.classic, true): return "Bluetooth Classic, connected"
-        case (.classic, false): return "Bluetooth Classic, not connected"
+        case (.classic, true): return "Connected (Bluetooth Classic)" + auto
+        case (.classic, false): return "Not connected"
         }
     }
 
@@ -215,6 +219,18 @@ struct DeviceDetails: View {
                 .foregroundStyle(.tertiary)
                 .padding(.horizontal, 14)
                 .padding(.top, 6)
+            if let group = model.selectedGroup {
+                CheckRow(
+                    title: "Open Automatically When Connected",
+                    symbol: "bolt.horizontal.circle",
+                    checked: model.isRemembered(group),
+                    busy: false,
+                    disabled: false
+                ) {
+                    model.setRemembered(group.id, !model.isRemembered(group))
+                }
+                .padding(.top, 4)
+            }
             MenuRow("Disconnect") { model.close() }
                 .padding(.bottom, 4)
         }

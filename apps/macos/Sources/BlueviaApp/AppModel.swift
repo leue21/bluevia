@@ -11,7 +11,39 @@ final class StateRelay: StateListener, @unchecked Sendable {
 
     func onState(state: State) {
         Task { @MainActor [weak model] in
-            model?.state = state
+            model?.update(state)
+        }
+    }
+}
+
+/// One device as the list shows it. A device can appear under several identities (OnePlus
+/// earbuds: the BLE identity macOS holds, a second advertised one and a Classic one); named
+/// identities are grouped into one row by name.
+struct DeviceGroup: Identifiable, Equatable {
+    /// The name, or the ID of an unnamed device. Also the key for remembering it.
+    let id: String
+    let name: String?
+    let entries: [DeviceEntry]
+
+    /// The identity to open: connected BLE (where the OPO driver works) before connected
+    /// Classic, then any BLE, then Classic.
+    var primary: DeviceEntry {
+        entries.min { rank($0) < rank($1) }!
+    }
+
+    var connected: Bool { entries.contains(where: \.connected) }
+
+    func contains(_ entry: DeviceEntry?) -> Bool {
+        guard let entry else { return false }
+        return entries.contains { $0.id == entry.id }
+    }
+
+    private func rank(_ entry: DeviceEntry) -> Int {
+        switch (entry.connected, entry.transport) {
+        case (true, .ble): return 0
+        case (true, .classic): return 1
+        case (false, .ble): return 2
+        case (false, .classic): return 3
         }
     }
 }
@@ -19,7 +51,7 @@ final class StateRelay: StateListener, @unchecked Sendable {
 /// The app's state: the device list, the open device and its live state.
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var devices: [DeviceEntry] = []
+    @Published private(set) var groups: [DeviceGroup] = []
     @Published var scanning = false
     @Published var selected: DeviceEntry?
     /// Whether the open device's details are shown; collapsing keeps it connected.
@@ -30,21 +62,48 @@ final class AppModel: ObservableObject {
     /// The mode just chosen, shown until the device confirms it or the change fails.
     @Published var pendingNoise: NoiseMode?
     @Published var message: String?
+    /// Devices (by group ID) opened automatically when macOS connects them.
+    @Published private(set) var remembered: Set<String>
 
     let isMock: Bool
     private let bluevia: Bluevia?
     private var device: Device?
+    /// The latest full scan and the latest look at what macOS holds.
+    private var scanned: [DeviceEntry] = []
+    private var held: [DeviceEntry] = []
+    /// Groups opened automatically during their current connection; cleared when they
+    /// disconnect, so a manual Disconnect is not undone right away.
+    private var autoOpened: Set<String> = []
+    /// Whether the open device's link was open at some point; a link that dropped after
+    /// that is reopened, one that never opened is not retried.
+    private var linkWasOpen = false
+    private var poller: Task<Void, Never>?
+
+    private static let rememberedKey = "rememberedDevices"
+    /// How often to ask macOS which devices it holds. Only an OS query, no radio traffic.
+    private static let pollInterval: UInt64 = 5_000_000_000
 
     init() {
         let arguments = ProcessInfo.processInfo.arguments
         isMock = arguments.contains("--mock")
             || ProcessInfo.processInfo.environment["BLUEVIA_MOCK"] == "1"
+        remembered = Set(UserDefaults.standard.stringArray(forKey: Self.rememberedKey) ?? [])
         do {
             bluevia = isMock ? try Bluevia.mock() : try Bluevia.native()
         } catch {
             bluevia = nil
             message = Self.describe(error)
         }
+        poller = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.pollHeld()
+                try? await Task.sleep(nanoseconds: Self.pollInterval)
+            }
+        }
+    }
+
+    deinit {
+        poller?.cancel()
     }
 
     /// The menu-bar title: the lowest battery level of the open device, if known.
@@ -55,27 +114,93 @@ final class AppModel: ObservableObject {
         return "\(lowest)%"
     }
 
-    /// Lists devices for three seconds. Connects to nothing.
+    var selectedGroup: DeviceGroup? {
+        groups.first { $0.contains(selected) }
+    }
+
+    // MARK: Listing
+
+    /// Scans for three seconds and asks macOS what it holds. Connects to nothing.
     func refresh() async {
         guard let bluevia, !scanning else { return }
         scanning = true
         defer { scanning = false }
         do {
-            devices = try await bluevia.listDevices(windowMs: 3000)
-                .sorted { ($0.connected ? 0 : 1, $0.name ?? $0.id) < ($1.connected ? 0 : 1, $1.name ?? $1.id) }
-            message = devices.isEmpty ? "No devices found." : nil
+            scanned = try await bluevia.listDevices(windowMs: 3000)
+            message = nil
         } catch {
             message = Self.describe(error)
         }
+        await pollHeld()
     }
 
-    /// Opens `entry` and reads battery and noise mode once (read-only queries).
-    func open(_ entry: DeviceEntry) async {
+    /// Asks macOS which devices it holds, updates the list and opens remembered devices
+    /// that just connected.
+    func pollHeld() async {
+        guard let bluevia else { return }
+        guard let now = try? await bluevia.listConnectedDevices() else { return }
+        held = now
+        regroup()
+        // A device that is no longer connected may be opened automatically again later.
+        autoOpened = autoOpened.filter { id in groups.first { $0.id == id }?.connected ?? false }
+        if state?.link == .closed {
+            // The link dropped (such as the buds going into their case): forget its last
+            // values, and reopen it if macOS has it again and it is remembered.
+            let group = selectedGroup
+            let reopen = linkWasOpen
+            close()
+            if reopen, let group, group.connected, remembered.contains(group.id) {
+                autoOpened.insert(group.id)
+                await open(group.primary, remember: false)
+                return
+            }
+        }
+        guard selected == nil, !scanning else { return }
+        if let group = groups.first(where: {
+            $0.connected && remembered.contains($0.id) && !autoOpened.contains($0.id)
+        }) {
+            autoOpened.insert(group.id)
+            await open(group.primary, remember: false)
+        }
+    }
+
+    private func regroup() {
+        var entries = held
+        for entry in scanned where !entries.contains(where: { $0.id == entry.id }) {
+            // A scanned BLE device not held right now is not connected.
+            entries.append(entry)
+        }
+        var named: [String: [DeviceEntry]] = [:]
+        var unnamed: [DeviceGroup] = []
+        for entry in entries {
+            if let name = entry.name {
+                named[name, default: []].append(entry)
+            } else {
+                unnamed.append(DeviceGroup(id: entry.id, name: nil, entries: [entry]))
+            }
+        }
+        let grouped = named.map { DeviceGroup(id: $0.key, name: $0.key, entries: $0.value) }
+        let sorted = (grouped + unnamed).sorted {
+            ($0.connected ? 0 : 1, $0.name ?? "~", $0.id) < ($1.connected ? 0 : 1, $1.name ?? "~", $1.id)
+        }
+        if sorted != groups { groups = sorted }
+    }
+
+    // MARK: The open device
+
+    /// Opens `entry` and reads battery and noise mode once (read-only queries). Opening by
+    /// hand remembers the device for automatic opening.
+    func open(_ entry: DeviceEntry, remember: Bool = true) async {
         guard let bluevia else { return }
         close()
         selected = entry
         expanded = true
         message = nil
+        linkWasOpen = false
+        if remember, let group = selectedGroup {
+            setRemembered(group.id, true)
+            autoOpened.insert(group.id)
+        }
         do {
             let device = try await bluevia.open(id: entry.id, transport: entry.transport)
             self.device = device
@@ -84,6 +209,20 @@ final class AppModel: ObservableObject {
         } catch {
             message = Self.describe(error)
         }
+    }
+
+    fileprivate func update(_ state: State) {
+        if state.link == .open { linkWasOpen = true }
+        if state.link == .closed {
+            // Values from a closed link are no longer current; the next check reopens or
+            // closes it.
+            self.state = State(
+                link: .closed, closedReason: state.closedReason, driver: state.driver,
+                features: state.features, model: state.model, firmware: state.firmware,
+                battery: nil, noise: nil)
+            return
+        }
+        self.state = state
     }
 
     private func read(_ device: Device) async {
@@ -126,6 +265,17 @@ final class AppModel: ObservableObject {
         state = nil
         selected = nil
         message = nil
+    }
+
+    // MARK: Remembering
+
+    func isRemembered(_ group: DeviceGroup) -> Bool {
+        remembered.contains(group.id)
+    }
+
+    func setRemembered(_ id: String, _ on: Bool) {
+        if on { remembered.insert(id) } else { remembered.remove(id) }
+        UserDefaults.standard.set(Array(remembered).sorted(), forKey: Self.rememberedKey)
     }
 
     var offersNoise: Bool {

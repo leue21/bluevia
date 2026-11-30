@@ -169,6 +169,32 @@ pub struct Listing {
     pub classic: Vec<ClassicDevice>,
 }
 
+/// What the OS holds right now, without scanning: BLE devices it is connected to and
+/// the paired Classic devices with their connection state. Only asks the OS; quick enough
+/// to repeat every few seconds.
+pub async fn held(
+    ble: Option<&dyn Adapter>,
+    classic: Option<&dyn ClassicAdapter>,
+    timer: &dyn Timer,
+    limit: Duration,
+) -> Result<Listing> {
+    let mut listing = Listing::default();
+    if let Some(adapter) = ble {
+        let held = bounded(
+            timer,
+            limit,
+            "list connected devices",
+            adapter.connected(&lookup_services()),
+        )
+        .await?;
+        merge_held(&mut listing.ble, held);
+    }
+    if let Some(adapter) = classic {
+        listing.classic = paired(adapter, timer, limit).await?;
+    }
+    Ok(listing)
+}
+
 /// [`nearby`] and [`paired`] together; either adapter may be absent.
 pub async fn list(
     ble: Option<&dyn Adapter>,
@@ -261,6 +287,23 @@ mod tests {
         ))
         .unwrap();
         assert!(named.is_empty());
+    }
+
+    #[test]
+    fn held_lists_without_scanning() {
+        // The mock holds nothing; its only device advertises, which `held` does not wait for.
+        let adapter = MockAdapter::demo();
+        let timer = Jumping::default();
+        let listing = block_on(held(
+            Some(&adapter),
+            Some(&Paired),
+            &timer,
+            Duration::from_secs(5),
+        ))
+        .unwrap();
+        assert!(listing.ble.is_empty());
+        assert_eq!(listing.classic.len(), 1);
+        assert_eq!(timer.now(), Duration::ZERO, "no scan window elapsed");
     }
 
     #[test]

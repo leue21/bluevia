@@ -398,25 +398,22 @@ impl Bluevia {
                 .await
             })
             .await??;
-        let mut entries: Vec<DeviceEntry> = listing
-            .ble
-            .into_iter()
-            .map(|ad| DeviceEntry {
-                id: ad.id.0,
-                name: ad.name,
-                transport: Transport::Ble,
-                connected: ad.system_connected,
-                rssi: ad.rssi,
+        Ok(entries(listing))
+    }
+
+    /// The devices the OS holds right now: connected BLE devices and the paired Classic
+    /// devices with their connection state. No scan; quick enough to call every few
+    /// seconds.
+    pub async fn list_connected_devices(&self) -> Result<Vec<DeviceEntry>> {
+        let ble = self.ble().await?;
+        let classic = self.classic();
+        let listing = self
+            .spawn(async move {
+                let timer = TokioTimer::new();
+                discovery::held(Some(ble.as_ref()), classic.as_deref(), &timer, LIMIT).await
             })
-            .collect();
-        entries.extend(listing.classic.into_iter().map(|d| DeviceEntry {
-            id: d.address,
-            name: d.name,
-            transport: Transport::Classic,
-            connected: d.connected,
-            rssi: None,
-        }));
-        Ok(entries)
+            .await??;
+        Ok(entries(listing))
     }
 
     /// Opens the device `id` from a listing and keeps it connected until
@@ -525,6 +522,28 @@ impl Bluevia {
             .await
             .map_err(|error| failed(ErrorKind::Backend, format!("task failed: {error}")))
     }
+}
+
+fn entries(listing: discovery::Listing) -> Vec<DeviceEntry> {
+    let mut entries: Vec<DeviceEntry> = listing
+        .ble
+        .into_iter()
+        .map(|ad| DeviceEntry {
+            id: ad.id.0,
+            name: ad.name,
+            transport: Transport::Ble,
+            connected: ad.system_connected,
+            rssi: ad.rssi,
+        })
+        .collect();
+    entries.extend(listing.classic.into_iter().map(|d| DeviceEntry {
+        id: d.address,
+        name: d.name,
+        transport: Transport::Classic,
+        connected: d.connected,
+        rssi: None,
+    }));
+    entries
 }
 
 fn runtime() -> Result<Runtime> {
@@ -667,6 +686,13 @@ mod tests {
             .find(|d| d.id == "mock:battery")
             .expect("the demo device is listed");
         assert_eq!(entry.transport, Transport::Ble);
+
+        // The mock holds nothing and has no Classic adapter.
+        assert!(
+            block_on(bluevia.list_connected_devices())
+                .unwrap()
+                .is_empty()
+        );
 
         let device = block_on(bluevia.open(entry.id.clone(), Transport::Ble)).unwrap();
         let states = Arc::new(Collect::default());
