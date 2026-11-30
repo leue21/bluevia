@@ -15,7 +15,6 @@ accepted = [
 # Every release target, so one file covers every archive.
 targets = [
     "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
 ]
