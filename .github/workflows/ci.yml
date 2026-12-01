@@ -50,3 +50,11 @@ jobs:
       # fmt check, clippy -D warnings, build, tests, tests without the native backend
       - name: Checks
         run: make check
+
+      - name: Build and test BlueBud
+        if: runner.os == 'macOS'
+        env:
+          SIGN_IDENTITY: "-"
+        run: |
+          apps/macos/build.sh
+          swift test --package-path apps/macos

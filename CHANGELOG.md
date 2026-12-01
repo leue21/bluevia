@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Apple Silicon BlueBud app archives with bundled licenses, checksums, and an
+  ad hoc signature; notarization remains pending.
+- A `bluebud` cask in `leue21/tap`, generated from release checksums alongside
+  the CLI formula. macOS CI also builds BlueBud and runs its Swift tests.
+
 ## 0.2.0
 
 ### Device support

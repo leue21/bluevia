@@ -19,8 +19,8 @@ battery and noise-control status.
 </table>
 
 Screenshots show BlueBud connected to a Sony WH-1000XM5 on macOS.
-BlueBud currently [builds from source](apps/macos/README.md); release downloads
-and Homebrew install the CLI.
+BlueBud is the macOS app; `bluevia` is the CLI. See their separate installation
+commands below.
 
 > **Early development:** Bluevia and BlueBud are experimental. Hardware validation
 > currently covers OnePlus Nord Buds 4, OPPO Enco Air4, and Sony WH-1000XM5 on macOS.
@@ -38,7 +38,17 @@ See [supported devices](#supported-devices) for features and hardware validation
 
 ## Install
 
-Homebrew on Apple Silicon macOS or x86_64/ARM64 Linux:
+BlueBud app on Apple Silicon macOS 14+ (requires a release with a BlueBud archive):
+
+```sh
+brew install --cask leue21/tap/bluebud
+```
+
+The app is ad hoc signed and not notarized. macOS may require first-launch
+approval in System Settings → Privacy & Security; see [Apple's guidance](https://support.apple.com/en-us/102445).
+Bluetooth permission may need to be granted again after updates.
+
+CLI on Apple Silicon macOS or x86_64/ARM64 Linux:
 
 ```sh
 brew install leue21/tap/bluevia
@@ -141,8 +151,9 @@ CLI through UniFFI and SwiftUI.
 
 Build from source with macOS 14+, the pinned Rust toolchain, and Xcode or the
 Command Line Tools. See the [BlueBud build guide](apps/macos/README.md).
-The app is not notarized or distributed through Homebrew; the formula installs
-the CLI only.
+Homebrew uses the `bluebud` cask for the app and the `bluevia` formula for the CLI.
+App releases are Apple Silicon only and are not notarized; Intel Macs can build
+from source.
 
 For Sony and other Classic Bluetooth devices, connect the headphones through
 macOS Bluetooth or Sound first. BlueBud opens their control channel; it does not
@@ -179,7 +190,7 @@ make check
 
 The Rust version is pinned in `rust-toolchain.toml`. Linux builds additionally
 need `libdbus-1-dev` and `pkg-config`. CI runs formatting, Clippy, builds, and
-tests on Ubuntu and macOS; it does not build BlueBud.
+tests on Ubuntu and macOS, plus a BlueBud build and Swift tests on macOS.
 
 Device compatibility reports, protocol investigations, and fixes are welcome.
 When [opening an issue](https://github.com/leue21/bluevia/issues/new), include

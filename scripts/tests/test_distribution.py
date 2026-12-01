@@ -96,6 +96,31 @@ esac
         with self.assertRaises(ValueError):
             formula.generate('0.1.0"', "")
 
+    def test_formula_and_cask_select_their_own_artifacts(self):
+        targets = ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu",
+                   "aarch64-unknown-linux-gnu")
+        manifest = "".join(f"{str(index) * 64}  bluevia-0.2.0-{target}.tar.gz\n"
+                           for index, target in enumerate(targets, 1))
+        manifest += f"{'a' * 64}  BlueBud-0.2.0-aarch64-apple-darwin.zip\n"
+        cli = formula.generate("0.2.0", manifest)
+        cask = formula.generate_cask("0.2.0", manifest)
+        self.assertIn('sha256 "' + "a" * 64 + '"', cask)
+        self.assertNotIn("a" * 64, cli)
+        for index in range(1, 4):
+            self.assertIn(str(index) * 64, cli)
+            self.assertNotIn(str(index) * 64, cask)
+
+    def test_cask_rejects_missing_invalid_and_duplicate_checksums(self):
+        filename = "BlueBud-0.2.0-aarch64-apple-darwin.zip"
+        line = f"{'a' * 64}  {filename}\n"
+        with self.assertRaises(KeyError):
+            formula.generate_cask("0.2.0", "")
+        for manifest in (line * 2, f"invalid  {filename}\n"):
+            with self.subTest(manifest=manifest), self.assertRaises(ValueError):
+                formula.generate_cask("0.2.0", manifest)
+        with self.assertRaises(ValueError):
+            formula.generate_cask('0.2.0"', line)
+
 
 if __name__ == "__main__":
     unittest.main()

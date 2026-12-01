@@ -19,7 +19,7 @@ cp "$GENERATED/bluevia_ffiFFI.modulemap" Sources/bluevia_ffiFFI/module.modulemap
 
 swift build -c release --product BlueBud
 
-APP=build/BlueBud.app
+APP=${BLUEBUD_APP_PATH:-build/BlueBud.app}
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"

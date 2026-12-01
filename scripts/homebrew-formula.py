@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Generate the tap formula from a release's SHA256SUMS (no network access)."""
+"""Generate the tap formula or cask from release checksums (no network access)."""
+import argparse
 import pathlib
 import re
-import sys
 
 
-def generate(version, manifest):
+def release_checksums(version, manifest):
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("expected version X.Y.Z")
     checksums = {}
@@ -14,6 +14,11 @@ def generate(version, manifest):
         if not re.fullmatch(r"[0-9a-f]{64}", digest) or filename in checksums:
             raise ValueError("invalid or duplicate checksum")
         checksums[filename] = digest
+    return checksums
+
+
+def generate(version, manifest):
+    checksums = release_checksums(version, manifest)
 
     def artifact(target, indent):
         filename = f"bluevia-{version}-{target}.tar.gz"
@@ -61,7 +66,41 @@ end
 '''
 
 
+def generate_cask(version, manifest):
+    checksums = release_checksums(version, manifest)
+    filename = f"BlueBud-{version}-aarch64-apple-darwin.zip"
+    return f'''cask "bluebud" do
+  version "{version}"
+  sha256 "{checksums[filename]}"
+
+  url "https://github.com/leue21/bluevia/releases/download/v#{{version}}/BlueBud-#{{version}}-aarch64-apple-darwin.zip"
+  name "BlueBud"
+  desc "Bluetooth headphone battery and noise controls in the menu bar"
+  homepage "https://github.com/leue21/bluevia"
+
+  depends_on arch: :arm64
+  depends_on macos: :sonoma
+
+  app "BlueBud.app"
+
+  uninstall quit: "app.bluebud.menubar"
+
+  zap trash: "~/Library/Preferences/app.bluebud.menubar.plist"
+
+  caveats <<~EOS
+    BlueBud is ad hoc signed and not notarized. macOS may require first-launch
+    approval in System Settings > Privacy & Security. Bluetooth permission may
+    need to be granted again after updates.
+  EOS
+end
+'''
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("usage: homebrew-formula.py X.Y.Z SHA256SUMS")
-    print(generate(sys.argv[1], pathlib.Path(sys.argv[2]).read_text()), end="")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("version", metavar="X.Y.Z")
+    parser.add_argument("manifest", type=pathlib.Path, metavar="SHA256SUMS")
+    parser.add_argument("--cask", action="store_true", help="generate the BlueBud cask")
+    args = parser.parse_args()
+    generator = generate_cask if args.cask else generate
+    print(generator(args.version, args.manifest.read_text()), end="")

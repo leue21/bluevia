@@ -11,6 +11,20 @@ Expanded device details show a labeled Model row. Hovering over the open device'
 name or Model row shows its firmware version when supplied by the driver (currently Sony).
 Displaying this information does not send an additional query to the device.
 
+Install on Apple Silicon macOS 14+ once a release includes a BlueBud archive:
+
+```sh
+brew install --cask leue21/tap/bluebud
+```
+
+Published archives are ad hoc signed and not notarized. macOS may require
+first-launch approval in System Settings → Privacy & Security; see
+[Apple's guidance](https://support.apple.com/en-us/102445). Bluetooth permission
+may need to be granted again after an update. The cask keeps macOS quarantine
+checks enabled.
+
+Or build from source:
+
 ```sh
 ./build.sh                               # Rust library, bindings, app -> build/BlueBud.app
 open build/BlueBud.app                   # real Bluetooth; macOS asks for permission once
@@ -57,4 +71,4 @@ The icon (variant A1, "bud with a sprout") is drawn in `Resources/AppIcon.svg`;
 `make-icon.sh` regenerates the committed `Resources/AppIcon.icns` from it (needs
 `rsvg-convert`). The menu-bar icon is the same bud as an outline, drawn in code
 (`MenuBarIcon.swift`) as a template image. Checked on hardware with OnePlus Nord
-Buds 4; CI does not build the app.
+Buds 4; CI builds the app and runs its Swift tests on macOS.

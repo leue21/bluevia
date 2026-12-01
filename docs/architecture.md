@@ -295,8 +295,10 @@ Steps, each keeping the CLI and all tests working:
    shows battery and noise mode live with their origin, and switches noise mode
    on the user's choice; `--mock` uses the demo device. It uses
    `ObservableObject` rather than the `@Observable` macro, so it builds without
-   macro plugins. Built and started in demo mode; the window and the native
-   backends are not yet checked on hardware, and CI does not build it.
+   macro plugins. Hardware checks now cover Nord Buds 4, Enco Air4, and
+   WH-1000XM5. macOS CI builds the app and runs Swift tests with synthetic data.
+   Release tooling packages an Apple Silicon app with licenses and generates
+   the `bluebud` Homebrew cask; signing is ad hoc until notarization is set up.
 
 ## Next milestones
 
