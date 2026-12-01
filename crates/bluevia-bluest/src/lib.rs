@@ -132,6 +132,7 @@ impl Device for BluestDevice {
                 .map_err(|e| backend("connect", e))?;
             Ok(Box::new(BluestConnection {
                 adapter: self.adapter.clone(),
+                name: self.native.name_async().await.ok(),
                 device: Some(self.native.clone()),
                 lease: Some(lease),
                 subscriptions: LeaseSet::default(),
@@ -142,12 +143,17 @@ impl Device for BluestDevice {
 
 struct BluestConnection {
     adapter: bluest::Adapter,
+    name: Option<String>,
     device: Option<bluest::Device>,
     lease: Option<Lease<bluest::DeviceId>>,
     subscriptions: LeaseSet<bluest::Characteristic>,
 }
 
 impl Connection for BluestConnection {
+    fn device_name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     fn services(&self) -> Operation<'_, Vec<Service<'_>>> {
         Box::pin(async move {
             let device = self

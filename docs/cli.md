@@ -2,6 +2,25 @@
 
 [Back to README](../README.md)
 
+## Logical device listing
+
+```sh
+bluevia devices --duration 5s
+bluevia --format json devices
+bluevia --mock devices --duration 1ms
+```
+
+This combines BLE discovery with supported paired Classic devices and applies
+profile-specific, unambiguous alias hints. Equal names alone do not merge
+endpoints. JSON includes each logical group's `id`, `primary_key`, and `entries`.
+Feature commands still take a raw endpoint `id` from `entries`, not the group ID.
+The command does not open control connections or send vendor commands. BlueBud
+uses the same Rust resolver, with additional associations saved in its local
+preferences; those preferences are not read by the CLI. Raw `scan` and `paired`
+output is unchanged.
+
+## Command examples
+
 ```sh
 bluevia --mock scan
 bluevia --mock inspect mock:battery --read-all

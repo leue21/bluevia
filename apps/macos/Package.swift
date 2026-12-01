@@ -33,6 +33,10 @@ let package = Package(
             name: "BlueBud",
             dependencies: ["BlueviaFFI"]
         ),
+        .testTarget(
+            name: "BlueBudTests",
+            dependencies: ["BlueBud", "BlueviaFFI"]
+        ),
     ],
     swiftLanguageModes: [.v5]
 )

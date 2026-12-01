@@ -7,6 +7,10 @@ one open, and shows its battery and noise-control mode live, including changes t
 reports on its own (marked "reported by the device"). Choosing a noise mode is the only
 write; it counts only when the device reports the new mode.
 
+Expanded device details show a labeled Model row. Hovering over the open device's
+name or Model row shows its firmware version when supplied by the driver (currently Sony).
+Displaying this information does not send an additional query to the device.
+
 ```sh
 ./build.sh                               # Rust library, bindings, app -> build/BlueBud.app
 open build/BlueBud.app                   # real Bluetooth; macOS asks for permission once
@@ -26,6 +30,28 @@ rebuilds, and ad hoc otherwise (`SIGN_IDENTITY` overrides). It is not notarized.
 Devices macOS connects show as connected within about 5 s (an OS query, no scan);
 devices opened by hand are remembered and opened automatically when macOS connects them.
 Classic devices no bluevia driver serves are hidden.
+Connect Sony and other Classic headphones through macOS Bluetooth or Sound first;
+BlueBud opens their control channel after macOS establishes the connection.
+
+Device grouping is resolved by `bluevia-device::identity` in Rust, shared with
+`bluevia devices`. Profile rules link Sony `LE_WH-…` / `LE_WF-…` aliases to a
+single matching supported Classic peer; known OnePlus/OPPO profiles can link one
+BLE endpoint to one matching Classic peer. Equal names alone never merge rows,
+and ambiguous matches remain separate. Sony and Enco Air4 prefer their known
+Classic control transport; Nord Buds 4 retain the connected BLE preference.
+
+When an automatically remembered group answers a query successfully, BlueBud
+stores its endpoint keys and the working endpoint in local UserDefaults. These
+links preserve grouping across name changes; no device identifiers are committed
+to the repository. A profile alias is still a heuristic, not proof of physical
+identity. Conflicting saved associations are ignored. The CLI uses the same
+resolver with discovery evidence, but does not read BlueBud's local preferences.
+
+Auto-open preferences now use endpoint-based group IDs. Old name-based
+preferences are retained but not applied: re-enable automatic opening for each
+device once, to avoid silently binding an old name to a different physical unit.
+After building, `swift test` runs grouping/binding/persistence regression tests
+without accessing Bluetooth hardware.
 
 The icon (variant A1, "bud with a sprout") is drawn in `Resources/AppIcon.svg`;
 `make-icon.sh` regenerates the committed `Resources/AppIcon.icns` from it (needs

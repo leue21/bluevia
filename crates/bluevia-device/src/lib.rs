@@ -12,6 +12,8 @@ pub mod discovery;
 pub mod drivers;
 pub mod feature;
 pub mod handle;
+pub mod identity;
+pub mod profiles;
 pub mod runner;
 pub mod state;
 pub mod time;
@@ -133,7 +135,17 @@ pub async fn noise(
              which this device does not offer",
         ));
     };
-    driver.noise(&services, requested, cx).await
+    if drivers::opo::OpoDriver.offers(&services, Feature::Noise) {
+        drivers::opo::noise_with_profile(
+            &services,
+            requested,
+            cx,
+            bluevia_opo::NoiseProfile::for_name(connection.device_name()),
+        )
+        .await
+    } else {
+        driver.noise(&services, requested, cx).await
+    }
 }
 
 pub async fn gestures(connection: &dyn Connection, cx: &Context<'_>) -> Result<GestureTable> {

@@ -23,6 +23,33 @@ pub fn outcome(
 ) -> io::Result<()> {
     if format == Format::Text {
         return match outcome {
+            Outcome::Devices { groups } => {
+                writeln!(out, "NAME  CONN  TRANSPORT  PRIMARY_ID")?;
+                for group in groups {
+                    if let Some(primary) = group
+                        .entries
+                        .iter()
+                        .find(|entry| entry.key() == group.primary_key)
+                    {
+                        writeln!(
+                            out,
+                            "{}  {}  {}  {}",
+                            group.name.as_deref().unwrap_or("-"),
+                            if primary.connected { "yes" } else { "no" },
+                            match primary.transport {
+                                bluevia_device::identity::Transport::Ble => "BLE",
+                                bluevia_device::identity::Transport::Classic => "Classic",
+                            },
+                            primary.id
+                        )?;
+                    }
+                }
+                writeln!(
+                    status,
+                    "{} logical device(s) found (backend: {backend})",
+                    groups.len()
+                )
+            }
             Outcome::Scan { devices } => scan_text(out, status, backend, devices),
             Outcome::Paired { devices } => {
                 let width = devices
@@ -167,6 +194,9 @@ pub fn outcome(
         };
     }
     let value = match outcome {
+        Outcome::Devices { groups } => {
+            json!({ "schema_version": SCHEMA_VERSION, "backend": backend, "groups": groups })
+        }
         Outcome::Scan { devices } => {
             json!({ "schema_version": SCHEMA_VERSION, "backend": backend, "devices": devices })
         }

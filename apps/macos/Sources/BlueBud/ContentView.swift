@@ -114,6 +114,7 @@ struct DeviceRow: View {
                     Text(group.name ?? entry.id)
                         .lineLimit(1)
                         .foregroundStyle(openable ? .primary : .secondary)
+                        .modifier(FirmwareHover(firmware: isOpen ? model.state?.firmware : nil))
                     if isOpen, let line = batteryLine {
                         line
                     } else {
@@ -214,6 +215,18 @@ struct DeviceDetails: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 4)
             }
+            if let state = model.state {
+                SectionTitle("Device Information")
+                VStack(spacing: 4) {
+                    LabeledContent("Model", value: state.model ?? model.selectedGroup?.name ?? "Unknown")
+                        .modifier(FirmwareHover(firmware: state.firmware))
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+            }
             Text(linkText)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
@@ -251,9 +264,30 @@ struct DeviceDetails: View {
         case .open: link = "Connected"
         case .closed: link = state.closedReason.map { "Closed: \($0)" } ?? "Closed"
         }
-        let details = [state.driver, state.model, state.firmware].compactMap { $0 }
+        let details = [state.driver].compactMap { $0 }
         let origin = state.noise?.origin == .report ? ["noise mode reported by the device"] : []
         return ([link] + details + origin).joined(separator: " · ")
+    }
+}
+
+/// A hover popover avoids the system tooltip's initial delay.
+private struct FirmwareHover: ViewModifier {
+    let firmware: String?
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { hovering = $0 && firmware != nil }
+            .popover(isPresented: $hovering, arrowEdge: .bottom) {
+                if let firmware {
+                    Text("Firmware: \(firmware)")
+                        .font(.caption)
+                        .padding(8)
+                }
+            }
+            .onChange(of: firmware) { _, value in
+                if value == nil { hovering = false }
+            }
     }
 }
 

@@ -23,6 +23,7 @@ pub enum Format {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Topic {
     General,
+    Devices,
     Scan,
     Inspect,
     Read,
@@ -51,6 +52,10 @@ pub struct Session {
 
 #[derive(Debug)]
 pub enum Command {
+    Devices {
+        duration: Duration,
+        timeout: Duration,
+    },
     Scan {
         filter: ScanFilter,
         name: Option<String>,
@@ -142,6 +147,7 @@ impl Topic {
     pub fn help_command(self) -> &'static str {
         match self {
             Self::General => "bluevia help",
+            Self::Devices => "bluevia help devices",
             Self::Scan => "bluevia help scan",
             Self::Inspect => "bluevia help inspect",
             Self::Read => "bluevia help read",
@@ -159,6 +165,7 @@ impl Topic {
     pub fn help(self) -> &'static str {
         match self {
             Self::General => HELP,
+            Self::Devices => DEVICES_HELP,
             Self::Scan => SCAN_HELP,
             Self::Inspect => INSPECT_HELP,
             Self::Read => READ_HELP,
@@ -176,6 +183,7 @@ impl Topic {
     fn name(self) -> &'static str {
         match self {
             Self::General => "bluevia",
+            Self::Devices => "devices",
             Self::Scan => "scan",
             Self::Inspect => "inspect",
             Self::Read => "read",
@@ -192,6 +200,7 @@ impl Topic {
 
     fn from_command(name: &str) -> Option<Self> {
         match name {
+            "devices" => Some(Self::Devices),
             "scan" => Some(Self::Scan),
             "inspect" => Some(Self::Inspect),
             "read" => Some(Self::Read),
@@ -211,6 +220,7 @@ impl Topic {
     fn accepts(self, flag: &str) -> bool {
         const SESSION: [&str; 2] = ["--discovery-timeout", "--timeout"];
         match self {
+            Self::Devices => matches!(flag, "--duration" | "--timeout"),
             Self::Scan => matches!(flag, "--duration" | "--service" | "--name" | "--timeout"),
             Self::Inspect => SESSION.contains(&flag) || flag == "--read-all",
             Self::Read => {
@@ -246,6 +256,7 @@ Bluevia BLE inspector
 Usage: bluevia [--mock] [--format text|json|ndjson] <command> [options]
 
 Commands:
+  devices       List logical devices across BLE and Classic Bluetooth
   scan       List advertising BLE devices
   inspect    Connect to one device and list its GATT services
   read       Read one characteristic
@@ -280,6 +291,16 @@ Exit status:
 
 With --format json, failures print {\"schema_version\", \"backend\", \"error\":
 {\"code\", \"message\"}} on stdout. A readable message always goes to stderr.
+";
+
+const DEVICES_HELP: &str = "Usage: bluevia devices [--duration D] [--timeout D]
+
+List logical devices with their BLE and supported Classic endpoints. Uses the same
+profile alias rules as BlueBud; equal names alone do not merge devices. No
+connections or vendor commands. --duration bounds BLE scanning (default 5s).
+Use --format json to inspect groups and their primary_key. Commands such as
+battery still take a raw endpoint ID from the group's entries. Saved BlueBud
+associations are local to the app; this command uses discovery evidence only.
 ";
 
 const SCAN_HELP: &str = "\
@@ -795,7 +816,10 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
         _ => rest,
     };
     let id = match (topic, rest) {
-        (Topic::Scan | Topic::Paired, []) => None,
+        (Topic::Scan | Topic::Paired | Topic::Devices, []) => None,
+        (Topic::Devices, [extra, ..]) => {
+            return Err(usage(format!("devices takes no arguments, got {extra}")));
+        }
         (Topic::Paired, [extra, ..]) => {
             return Err(usage(format!("paired takes no arguments, got {extra}")));
         }
@@ -831,6 +855,11 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
         }
     };
     let command = match (topic, id) {
+        (Topic::Devices, _) => Command::Devices {
+            duration: within(&usage, "--duration", raw.duration, MAX_OPERATION)?
+                .unwrap_or(DEFAULT_DISCOVERY),
+            timeout,
+        },
         (Topic::Scan, _) => Command::Scan {
             filter: ScanFilter {
                 services: raw.services.clone(),

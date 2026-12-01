@@ -1788,6 +1788,10 @@ impl Characteristic for OpoCharacteristic {
 
 struct OpoConnection(Arc<OpoFake>);
 impl Connection for OpoConnection {
+    fn device_name(&self) -> Option<&str> {
+        Some("OnePlus Nord Buds 4")
+    }
+
     fn services(&self) -> Operation<'_, Vec<Service<'_>>> {
         Box::pin(async move {
             Ok(vec![Service {
@@ -2924,4 +2928,35 @@ fn monitor_shows_the_last_known_case_level_as_earlier() {
     assert_eq!(case["known"], false);
     assert_eq!(case["last_known"]["percent"], 80);
     assert_eq!(case["last_known"]["at_ms"], 2000);
+}
+
+#[tokio::test]
+async fn logical_devices_list_and_render_endpoint_ids_without_connecting() {
+    let options = run_options(&["--mock", "devices", "--duration", "1ms", "--format", "json"]);
+    let outcome = execute(options.command, &options.source).await.unwrap();
+    let Outcome::Devices { groups } = &outcome else {
+        panic!("expected logical devices")
+    };
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].id, "ble:mock:battery");
+    assert_eq!(groups[0].primary_key, "ble:mock:battery");
+    assert_eq!(groups[0].entries[0].id, "mock:battery");
+    let mut out = Vec::new();
+    let mut status = Vec::new();
+    render::outcome(&mut out, &mut status, Format::Json, "mock", &outcome).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(json["groups"][0]["entries"][0]["transport"], "ble");
+    assert_eq!(json["groups"][0]["primary_key"], "ble:mock:battery");
+    out.clear();
+    render::outcome(&mut out, &mut status, Format::Text, "mock", &outcome).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("PRIMARY_ID"));
+    assert!(text.contains("mock:battery"));
+    for args in [
+        vec!["devices", "unexpected"],
+        vec!["devices", "--name", "Earbuds"],
+        vec!["devices", "--format", "ndjson"],
+    ] {
+        assert!(parse_args(&args).is_err());
+    }
 }

@@ -181,8 +181,14 @@ async fn drive_gatt(
             .collect()
     };
     if OpoDriver.offers(&services, Feature::Battery) {
+        let profile = bluevia_opo::NoiseProfile::for_name(connection.device_name());
         let capabilities = Capabilities {
-            features: features(&OpoDriver),
+            features: features(&OpoDriver)
+                .into_iter()
+                .filter(|feature| {
+                    *feature != Feature::Noise || profile != bluevia_opo::NoiseProfile::Unknown
+                })
+                .collect(),
             ..Capabilities::default()
         };
         let mut link = opo::open_link(&services, &cx).await?;
@@ -191,7 +197,7 @@ async fn drive_gatt(
             state.capabilities = capabilities;
             state.connection = Link::Open;
         });
-        let mut machine = opo::OpoMachine::new(limit);
+        let mut machine = opo::OpoMachine::with_noise_profile(limit, profile);
         return runner::serve(
             &mut link,
             &mut machine,
@@ -255,13 +261,15 @@ pub fn open_classic(
                 return;
             }
         };
-        let features = classic_features(driver);
+        let mut machine = driver.machine(limit);
+        let features = machine
+            .capabilities()
+            .map_or_else(|| classic_features(driver), |caps| caps.features);
         shared.update(|state| {
             state.driver = Some(driver.name());
             state.capabilities.features = features;
             state.connection = Link::Open;
         });
-        let mut machine = driver.machine(limit);
         let result = runner::serve(
             link.as_mut(),
             machine.as_mut(),

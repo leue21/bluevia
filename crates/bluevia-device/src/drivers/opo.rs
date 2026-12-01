@@ -52,12 +52,12 @@ impl Driver for OpoDriver {
         requested: Option<NoiseMode>,
         cx: &'a Context<'a>,
     ) -> Operation<'a, NoiseStatus> {
-        Box::pin(async move {
-            match exchange(services, Query::Noise(requested), cx).await? {
-                Answer::Noise(status) => Ok(status),
-                _ => Err(unexpected("noise")),
-            }
-        })
+        Box::pin(noise_with_profile(
+            services,
+            requested,
+            cx,
+            opo::NoiseProfile::Unknown,
+        ))
     }
 
     fn gestures<'a>(
@@ -75,11 +75,38 @@ impl Driver for OpoDriver {
 }
 
 /// The OPO protocol over the vendor's Classic Bluetooth serial service.
-pub struct OpoClassicDriver;
+pub struct OpoClassicDriver {
+    profile: opo::NoiseProfile,
+}
+
+impl OpoClassicDriver {
+    pub const DEFAULT: Self = Self {
+        profile: opo::NoiseProfile::Unknown,
+    };
+}
+
+static NORD_BUDS_4: OpoClassicDriver = OpoClassicDriver {
+    profile: opo::NoiseProfile::NordBuds4,
+};
+
+static ENCO_AIR4: OpoClassicDriver = OpoClassicDriver {
+    profile: opo::NoiseProfile::EncoAir4,
+};
 
 impl crate::classic::ClassicDriver for OpoClassicDriver {
     fn name(&self) -> &'static str {
         "opo"
+    }
+
+    fn for_device(
+        &self,
+        device: &bluevia_core::classic::ClassicDevice,
+    ) -> Option<&'static dyn crate::classic::ClassicDriver> {
+        match opo::NoiseProfile::for_name(device.name.as_deref()) {
+            opo::NoiseProfile::NordBuds4 => Some(&NORD_BUDS_4),
+            opo::NoiseProfile::EncoAir4 => Some(&ENCO_AIR4),
+            opo::NoiseProfile::Unknown => None,
+        }
     }
 
     fn services(&self) -> Vec<Uuid> {
@@ -94,7 +121,7 @@ impl crate::classic::ClassicDriver for OpoClassicDriver {
     }
 
     fn machine(&self, limit: Duration) -> Box<dyn Machine> {
-        Box::new(OpoMachine::new(limit))
+        Box::new(OpoMachine::with_noise_profile(limit, self.profile))
     }
 
     fn battery<'a>(
@@ -103,7 +130,7 @@ impl crate::classic::ClassicDriver for OpoClassicDriver {
         cx: &'a Context<'a>,
     ) -> Operation<'a, BatteryStatus> {
         Box::pin(async move {
-            match exchange_link(link, Query::Battery, cx).await? {
+            match exchange_link(link, Query::Battery, cx, self.profile).await? {
                 Answer::Battery(status) => Ok(status),
                 _ => Err(unexpected("battery")),
             }
@@ -117,11 +144,27 @@ impl crate::classic::ClassicDriver for OpoClassicDriver {
         cx: &'a Context<'a>,
     ) -> Operation<'a, NoiseStatus> {
         Box::pin(async move {
-            match exchange_link(link, Query::Noise(requested), cx).await? {
+            match exchange_link(link, Query::Noise(requested), cx, self.profile).await? {
                 Answer::Noise(status) => Ok(status),
                 _ => Err(unexpected("noise")),
             }
         })
+    }
+}
+
+pub(crate) async fn noise_with_profile(
+    services: &[Service<'_>],
+    requested: Option<NoiseMode>,
+    cx: &Context<'_>,
+    profile: opo::NoiseProfile,
+) -> Result<NoiseStatus> {
+    if !cx.allow_writes {
+        return Err(Error::new(ErrorKind::Unsupported, REPLAY_REFUSAL));
+    }
+    let mut link = open_link(services, cx).await?;
+    match exchange_link(&mut link, Query::Noise(requested), cx, profile).await? {
+        Answer::Noise(status) => Ok(status),
+        _ => Err(unexpected("noise")),
     }
 }
 
@@ -144,14 +187,19 @@ async fn exchange(services: &[Service<'_>], query: Query, cx: &Context<'_>) -> R
         return Err(Error::new(ErrorKind::Unsupported, refusal));
     }
     let mut link = open_link(services, cx).await?;
-    exchange_link(&mut link, query, cx).await
+    exchange_link(&mut link, query, cx, opo::NoiseProfile::NordBuds4).await
 }
 
-async fn exchange_link(link: &mut dyn ByteLink, query: Query, cx: &Context<'_>) -> Result<Answer> {
+async fn exchange_link(
+    link: &mut dyn ByteLink,
+    query: Query,
+    cx: &Context<'_>,
+    profile: opo::NoiseProfile,
+) -> Result<Answer> {
     if !cx.allow_writes {
         return Err(Error::new(ErrorKind::Unsupported, REPLAY_REFUSAL));
     }
-    let mut machine = OpoMachine::new(cx.limit);
+    let mut machine = OpoMachine::with_noise_profile(cx.limit, profile);
     // One-shot calls have no state to update, so reports are dropped.
     runner::run(link, &mut machine, query, cx.timer, cx.limit, &mut |_| {}).await
 }
@@ -182,6 +230,7 @@ pub(crate) async fn open_link<'a>(
 /// An OPO session seen through brand-neutral queries.
 pub struct OpoMachine {
     session: Session,
+    profile: opo::NoiseProfile,
     limit: Duration,
     /// The running query, to build its answer.
     query: Option<Query>,
@@ -190,14 +239,20 @@ pub struct OpoMachine {
 impl OpoMachine {
     /// `limit` bounds each reply wait.
     pub fn new(limit: Duration) -> Self {
+        Self::with_noise_profile(limit, opo::NoiseProfile::Unknown)
+    }
+
+    pub fn with_noise_profile(limit: Duration, profile: opo::NoiseProfile) -> Self {
         Self {
-            session: Session::new(limit),
+            session: Session::with_noise_profile(limit, profile),
+            profile,
             limit,
             query: None,
         }
     }
 
     fn steps(&mut self, actions: Vec<Action>) -> Vec<Step> {
+        self.profile = self.session.noise_profile();
         actions
             .into_iter()
             .map(|action| match action {
@@ -206,15 +261,15 @@ impl OpoMachine {
                 Action::Report(OpoReport::Battery { levels, raw }) => {
                     Step::Report(Report::Battery(battery_status(&levels, raw)))
                 }
-                Action::Report(OpoReport::Noise { reported }) => {
-                    Step::Report(Report::Noise(ReportedMode::from_opo(reported)))
-                }
+                Action::Report(OpoReport::Noise { reported }) => Step::Report(Report::Noise(
+                    ReportedMode::from_opo_with_profile(reported, self.profile),
+                )),
                 Action::Done(result) => {
                     let query = self.query.take();
                     Step::Done(
                         result
                             .map_err(|error| to_error(error, self.limit))
-                            .and_then(|response| answer(query, response)),
+                            .and_then(|response| answer(query, response, self.profile)),
                     )
                 }
             })
@@ -240,20 +295,43 @@ impl Machine for OpoMachine {
         self.steps(actions)
     }
 
+    fn capabilities(&self) -> Option<crate::feature::Capabilities> {
+        let mut features = vec![Feature::Battery];
+        if self.profile != opo::NoiseProfile::Unknown
+            && self
+                .session
+                .capabilities()
+                .is_none_or(|bits| bits.contains(&8))
+        {
+            features.push(Feature::Noise);
+        }
+        if self
+            .session
+            .capabilities()
+            .is_none_or(|bits| bits.contains(&3))
+        {
+            features.push(Feature::Gestures);
+        }
+        Some(crate::feature::Capabilities {
+            features,
+            ..Default::default()
+        })
+    }
+
     fn on_time(&mut self, now: Duration) -> Vec<Step> {
         let actions = self.session.on_time(now);
         self.steps(actions)
     }
 }
 
-fn answer(query: Option<Query>, response: Response) -> Result<Answer> {
+fn answer(query: Option<Query>, response: Response, profile: opo::NoiseProfile) -> Result<Answer> {
     Ok(match response {
         Response::Battery { levels, raw } => Answer::Battery(battery_status(&levels, raw)),
         Response::Noise { reported } => Answer::Noise(NoiseStatus {
             protocol: Protocol::Opo,
             requested: None,
             previous: None,
-            mode: ReportedMode::from_opo(reported),
+            mode: ReportedMode::from_opo_with_profile(reported, profile),
             changed: false,
         }),
         Response::NoiseSet {
@@ -266,8 +344,8 @@ fn answer(query: Option<Query>, response: Response) -> Result<Answer> {
                 Some(Query::Noise(requested)) => requested,
                 _ => return Err(unexpected("the requested noise mode")),
             },
-            previous: Some(ReportedMode::from_opo(previous)),
-            mode: ReportedMode::from_opo(current),
+            previous: Some(ReportedMode::from_opo_with_profile(previous, profile)),
+            mode: ReportedMode::from_opo_with_profile(current, profile),
             changed,
         }),
         Response::Gestures { bindings, raw } => Answer::Gestures(GestureTable {
@@ -306,6 +384,7 @@ fn to_error(error: SessionError, limit: Duration) -> Error {
             ErrorKind::Timeout,
             format!("no {what} reply within {}", format_duration(limit)),
         ),
+        SessionError::UnknownNoiseProfile => Error::new(ErrorKind::Unsupported, error.to_string()),
         SessionError::Busy => Error::new(ErrorKind::Busy, error.to_string()),
         other => Error::new(ErrorKind::Backend, other.to_string()),
     }
@@ -419,7 +498,13 @@ mod tests {
 
     impl bluevia_core::classic::ClassicAdapter for ClassicAdapter {
         fn paired(&self) -> Operation<'_, Vec<bluevia_core::classic::ClassicDevice>> {
-            Box::pin(async { Ok(Vec::new()) })
+            Box::pin(async {
+                Ok(vec![bluevia_core::classic::ClassicDevice {
+                    address: "00-00-5e-00-53-01".to_owned(),
+                    name: Some("OnePlus Nord Buds 4".to_owned()),
+                    connected: true,
+                }])
+            })
         }
 
         fn cached_services<'a>(
@@ -453,6 +538,54 @@ mod tests {
             assert_eq!(service, Uuid::from_u128(opo::SERVICE));
             let link = self.link.lock().unwrap().take().unwrap();
             Box::pin(async move { Ok(Box::new(link) as Box<dyn ByteLink>) })
+        }
+    }
+
+    #[test]
+    fn air4_profile_is_model_specific_and_decodes_live_reports_and_reads() {
+        use crate::classic::ClassicDriver;
+        for (name, expected) in [
+            ("OPPO Enco Air4", Some(NoiseMode::On)),
+            ("OnePlus Nord Buds 4", Some(NoiseMode::Off)),
+            ("Other OPPO earbuds", None),
+        ] {
+            let device = bluevia_core::classic::ClassicDevice {
+                address: "00-00-5e-00-53-01".to_owned(),
+                name: Some(name.to_owned()),
+                connected: true,
+            };
+            let default = &OpoClassicDriver::DEFAULT;
+            let driver = default.for_device(&device).unwrap_or(default);
+            let mut machine = driver.machine(Duration::from_secs(5));
+            let push = opo::Frame::new(opo::command::NOTIFY, 0, vec![3, 1, 1, 1])
+                .encode()
+                .unwrap();
+            let steps = machine.on_bytes(&push, Duration::ZERO);
+            assert!(
+                matches!(steps.as_slice(), [Step::Report(Report::Noise(mode))] if mode.mode == expected)
+            );
+            machine.request(Query::Noise(None), Duration::ZERO);
+            machine.on_bytes(
+                &h("aa 10 00 00 00 81 23 09 00 00 ff 77 d0 ab 45 14 02 8e"),
+                Duration::ZERO,
+            );
+            if expected.is_none() {
+                let unknown = opo::Frame::new(opo::command::PRODUCT | 0x8000, 0x24, vec![0xff])
+                    .encode()
+                    .unwrap();
+                machine.on_bytes(&unknown, Duration::ZERO);
+            }
+            let read = opo::Frame::new(
+                opo::command::TYPED_NOISE | 0x8000,
+                opo::NOISE_QUERY_SEQUENCE,
+                vec![0, 1, 1, 1],
+            )
+            .encode()
+            .unwrap();
+            let steps = machine.on_bytes(&read, Duration::ZERO);
+            assert!(
+                matches!(steps.as_slice(), [Step::Done(Ok(Answer::Noise(status)))] if status.mode.mode == expected)
+            );
         }
     }
 
@@ -538,7 +671,8 @@ mod tests {
             sent: Arc::default(),
             closed: Arc::default(),
         };
-        let mut machine = OpoMachine::new(Duration::from_secs(5));
+        let mut machine =
+            OpoMachine::with_noise_profile(Duration::from_secs(5), opo::NoiseProfile::NordBuds4);
         let mut reports = Vec::new();
         let answer = runner::run(
             &mut link,
@@ -552,7 +686,11 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(matches!(answer, Answer::Battery(_)));
-        let [runner::Notice::Report(Report::Battery(status))] = reports.as_slice() else {
+        let [
+            runner::Notice::Report(Report::Battery(status)),
+            runner::Notice::Capabilities(_),
+        ] = reports.as_slice()
+        else {
             panic!("expected one battery report, got {reports:?}");
         };
         assert_eq!(status.protocol, Protocol::Opo);

@@ -1,20 +1,31 @@
 # Bluevia
 
-Bluetooth headphone and earbud tooling in Rust: monitor battery levels, control
-noise cancellation, and inspect BLE devices from the command line.
+Bluetooth headphone and earbud controls for the command line and the macOS menu
+bar: battery levels, noise cancellation, transparency, and live updates.
 
 [![CI](https://github.com/leue21/bluevia/actions/workflows/ci.yml/badge.svg)](https://github.com/leue21/bluevia/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/leue21/bluevia)](https://github.com/leue21/bluevia/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> **Early development:** Bluevia and BlueBud are experimental. Hardware validation
-> currently covers OnePlus Nord Buds 4 and read-only OPPO Enco Air4 queries on macOS.
-> Device support is narrow, features may be incomplete, and APIs and command
-> output may change.
-
 Bluevia provides a CLI, reusable Rust libraries, and Swift bindings.
 [BlueBud](apps/macos/README.md) is the companion macOS menu-bar app for live
 battery and noise-control status.
+
+<table>
+  <tr>
+    <td valign="top"><img src="docs/screenshots/bluebud-sony-controls.png" width="320" alt="BlueBud showing Sony WH-1000XM5 noise controls, battery level, and model information"><br>Noise controls and live battery status</td>
+    <td valign="top"><img src="docs/screenshots/bluebud-compact.png" width="320" alt="BlueBud's compact device view showing the Sony WH-1000XM5 and its battery level"><br>Compact device view</td>
+  </tr>
+</table>
+
+Screenshots show BlueBud connected to a Sony WH-1000XM5 on macOS.
+BlueBud currently [builds from source](apps/macos/README.md); release downloads
+and Homebrew install the CLI.
+
+> **Early development:** Bluevia and BlueBud are experimental. Hardware validation
+> currently covers OnePlus Nord Buds 4, OPPO Enco Air4, and Sony WH-1000XM5 on macOS.
+> Device support is narrow, features may be incomplete, and APIs and command
+> output may change. See [what changed in v0.2.0](CHANGELOG.md#020).
 
 - **Headphone controls:** battery levels, charging status, active noise
   cancellation (ANC), transparency mode, and live device updates.
@@ -23,8 +34,7 @@ battery and noise-control status.
 - **Scriptable output:** text, JSON, and NDJSON; in-memory mocks and offline
   capture replay for development without Bluetooth hardware.
 
-Hardware support is experimental. OnePlus Nord Buds 4 have been tested on
-macOS; Sony support is in development. See [supported devices](#supported-devices).
+See [supported devices](#supported-devices) for features and hardware validation.
 
 ## Install
 
@@ -42,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/leue21/bluevia/main/install.sh | sh
 
 The installer verifies the archive against the release's `SHA256SUMS`. It needs
 `curl`, `tar`, and `sha256sum` or `shasum`. Add `~/.local/bin` to `PATH` if needed.
-To pin a version, download [install.sh](install.sh) and run `sh install.sh v0.1.0`.
+To pin a version, download [install.sh](install.sh) and run `sh install.sh v0.2.0`.
 [Release archives](https://github.com/leue21/bluevia/releases/latest) are also
 available for manual installation.
 
@@ -68,6 +78,7 @@ bluevia --mock inspect mock:battery --read-all
 Find your earbuds, then use the exact device ID shown by `scan`:
 
 ```sh
+bluevia devices --duration 5s
 bluevia scan --duration 5s
 bluevia battery '<device-id>'
 bluevia anc '<device-id>'
@@ -99,11 +110,11 @@ schemas, timeouts, and exit codes. Run `bluevia help <command>` for command opti
 | Device or protocol | Features | Status |
 | --- | --- | --- |
 | **OnePlus Nord Buds 4** | Left/right/case battery, charging, ANC/transparency/off, live battery and noise-mode updates | Tested on macOS over BLE, including setting all three noise modes and confirming their meaning against HeyMelody |
-| **OPPO Enco Air4** | Left/right battery and current noise-mode queries | Tested on macOS over RFCOMM; mode changes not yet validated |
+| **OPPO Enco Air4** | Left/right battery and noise controls | Status queries tested over RFCOMM on macOS; corrected mode mapping compared with HeyMelody by the user |
 | OnePlus Nord Buds 4 gestures | Read gesture assignments | Implemented from a captured HeyMelody reply; querying with bluevia has not been validated on hardware |
 | Other OnePlus / OPPO earbuds | OPO protocol driver | Compatibility unverified; sharing a brand does not establish protocol support |
 | BLE Battery Service (`180f`) | Battery level | Generic driver; requires an exposed Battery Service |
-| Sony WH-1000XM5 | Battery and noise-control protocol over Classic Bluetooth RFCOMM | Experimental; connection currently blocked by [issue #1](https://github.com/leue21/bluevia/issues/1) |
+| **Sony WH-1000XM5** | Battery and current noise-control status over Classic Bluetooth RFCOMM | Status read successfully in BlueBud on macOS (firmware 2.5.1); controls confirmed by the user. Resolved connection investigation: [issue #1](https://github.com/leue21/bluevia/issues/1) |
 
 On Nord Buds 4, use the identity macOS holds connected, shown as connected in
 scan results; a second advertised identity accepts a connection but does not
@@ -111,8 +122,16 @@ answer protocol queries. Case battery is unknown when neither bud is in the
 case. Live monitoring retains the last known case level, marked as earlier.
 Duplicate noise-mode pushes are deduplicated.
 
+Unknown OnePlus/OPPO models can return battery and raw noise status, but noise-mode
+writes require a recognized device profile. Product-ID discovery for unknown
+names is implemented and covered by simulated tests; hardware validation is pending.
+
 [Protocol notes](docs/protocols.md) document the observed frames and hardware
 findings. Capture files are local and gitignored.
+
+**UGREEN EchoBuds Plus is under investigation, not supported yet.** Its RFCOMM
+channel opens, but a candidate status query received no reply. No driver or
+noise controls are enabled. See the [investigation status](docs/protocols.md#ugreen-echobuds-plus-investigation-only).
 
 ## BlueBud for macOS
 
@@ -124,6 +143,11 @@ Build from source with macOS 14+, the pinned Rust toolchain, and Xcode or the
 Command Line Tools. See the [BlueBud build guide](apps/macos/README.md).
 The app is not notarized or distributed through Homebrew; the formula installs
 the CLI only.
+
+For Sony and other Classic Bluetooth devices, connect the headphones through
+macOS Bluetooth or Sound first. BlueBud opens their control channel; it does not
+establish the macOS audio connection. Hover over the open device name or Model
+row to see its firmware version when reported by the driver.
 
 ## Platforms and limitations
 
@@ -139,6 +163,11 @@ on the device advertising; device IDs are specific to the backend. Bluetooth
 must already be enabled, and devices requiring pairing must already be paired.
 The Rust APIs and JSON schema are experimental; crates are not published to
 crates.io.
+
+BlueBud and `bluevia devices` share logical-device grouping in Rust. Known,
+unambiguous profile aliases can share a row; identical names alone cannot.
+BlueBud remembers successful endpoint associations locally. After upgrading from
+name-based preferences, re-enable automatic opening once for each device.
 
 ## Development and contributions
 

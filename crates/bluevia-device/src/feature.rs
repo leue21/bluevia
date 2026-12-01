@@ -123,10 +123,18 @@ pub struct ReportedMode {
 
 impl ReportedMode {
     pub fn from_opo(raw: u8) -> Self {
+        Self::from_opo_with_profile(raw, bluevia_opo::NoiseProfile::NordBuds4)
+    }
+
+    pub fn from_opo_with_profile(raw: u8, profile: bluevia_opo::NoiseProfile) -> Self {
+        let mode = profile.from_reported(raw).map(NoiseMode::from_opo);
         Self {
             raw: vec![raw],
-            mode: bluevia_opo::NoiseMode::from_reported(raw).map(NoiseMode::from_opo),
-            description: bluevia_opo::session::describe_reported(raw),
+            mode,
+            description: mode.map_or_else(
+                || format!("unknown ({raw:#04x})"),
+                |mode| mode.name().to_owned(),
+            ),
         }
     }
 

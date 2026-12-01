@@ -11,12 +11,13 @@
 //! acknowledgement); without one, by a mode read-back 1 s after the acknowledgement and,
 //! if the mode is not reported yet, once more 2 s later.
 
+use crate::NoiseProfile;
 use crate::{
     BatteryLevel, CAPABILITIES_QUERY, CAPABILITIES_SEQUENCE, Frame, GESTURE_SEQUENCE,
     GestureBinding, NOISE_QUERY_SEQUENCE, NOISE_SET_SEQUENCE, NOISE_VERIFY_AGAIN_SEQUENCE,
     NOISE_VERIFY_SEQUENCE, NoiseMode, Notification, Reassembler, battery_query, capability_bits,
-    command, gesture_query, noise_mode_query, noise_mode_set, parse_battery, parse_gestures,
-    parse_noise_mode, parse_notification, parse_set_reply,
+    command, gesture_query, noise_mode_query, noise_mode_set_with_profile, parse_battery,
+    parse_gestures, parse_noise_mode, parse_notification, parse_set_reply,
 };
 use std::fmt;
 use std::time::Duration;
@@ -66,7 +67,13 @@ pub enum SessionError {
         raw: Vec<u8>,
     },
     /// The set was acknowledged, but the device still reports another mode.
-    NotApplied { requested: NoiseMode, reported: u8 },
+    NotApplied {
+        requested: NoiseMode,
+        reported: u8,
+        profile: NoiseProfile,
+    },
+    /// No verified mode mapping exists for the selected model.
+    UnknownNoiseProfile,
     /// A request is already running.
     Busy,
 }
@@ -81,12 +88,19 @@ impl fmt::Display for SessionError {
             Self::NotApplied {
                 requested,
                 reported,
+                profile,
             } => write!(
                 f,
                 "buds acknowledged {} but still report {}",
                 requested.name(),
-                describe_reported(*reported)
+                profile.from_reported(*reported).map_or_else(
+                    || format!("unknown ({reported:#04x})"),
+                    |mode| mode.name().to_owned()
+                )
             ),
+            Self::UnknownNoiseProfile => {
+                write!(f, "noise-mode writes require a known device profile")
+            }
             Self::Busy => write!(f, "another request is still running"),
         }
     }
@@ -147,6 +161,7 @@ enum NoiseRead {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     Capabilities,
+    Product,
     Battery,
     Noise {
         sequence: u8,
@@ -174,6 +189,7 @@ impl Step {
             Self::Capabilities => {
                 Some((command::CAPABILITIES, CAPABILITIES_SEQUENCE, "capabilities"))
             }
+            Self::Product => Some((command::PRODUCT, 0x24, "product ID")),
             Self::Battery => Some((command::BATTERY, crate::BATTERY_SEQUENCE, "battery")),
             Self::Noise { sequence, .. } => Some((command::TYPED_NOISE, sequence, "noise mode")),
             Self::SetAck { .. } => Some((command::SET_NOISE, NOISE_SET_SEQUENCE, "set noise mode")),
@@ -186,6 +202,8 @@ impl Step {
 #[derive(Debug)]
 pub struct Session {
     reply_limit: Duration,
+    noise_profile: NoiseProfile,
+    product_attempted: bool,
     reassembler: Reassembler,
     capabilities: Option<Vec<usize>>,
     request: Option<Request>,
@@ -198,8 +216,14 @@ pub struct Session {
 impl Session {
     /// `reply_limit` bounds the wait for each reply.
     pub fn new(reply_limit: Duration) -> Self {
+        Self::with_noise_profile(reply_limit, NoiseProfile::Unknown)
+    }
+
+    pub fn with_noise_profile(reply_limit: Duration, noise_profile: NoiseProfile) -> Self {
         Self {
             reply_limit,
+            noise_profile,
+            product_attempted: false,
             reassembler: Reassembler::default(),
             capabilities: None,
             request: None,
@@ -210,6 +234,10 @@ impl Session {
     }
 
     /// Capability bits from the opening reply, once received.
+    pub fn noise_profile(&self) -> NoiseProfile {
+        self.noise_profile
+    }
+
     pub fn capabilities(&self) -> Option<&[usize]> {
         self.capabilities.as_deref()
     }
@@ -277,6 +305,7 @@ impl Session {
                 noise_mode_query(sequence),
                 now,
             ),
+            Some(Step::Product) if now >= self.deadline => self.begin(now),
             Some(step) if now >= self.deadline => match step.expects() {
                 Some((_, _, what)) => self.finish(Err(SessionError::Timeout { what })),
                 None => Vec::new(),
@@ -295,7 +324,7 @@ impl Session {
             }
             Some(Step::Settle {
                 target, previous, ..
-            }) if NoiseMode::from_reported(reported) == Some(target) => {
+            }) if self.noise_profile.from_reported(reported) == Some(target) => {
                 self.finish(Ok(Response::NoiseSet {
                     previous,
                     current: reported,
@@ -307,9 +336,31 @@ impl Session {
     }
 
     fn begin(&mut self, now: Duration) -> Vec<Action> {
+        if self.noise_profile == NoiseProfile::Unknown && !self.product_attempted {
+            self.product_attempted = true;
+            let actions = self.send(
+                Step::Product,
+                Frame::new(command::PRODUCT, 0x24, Vec::new())
+                    .encode()
+                    .expect("an empty payload fits"),
+                now,
+            );
+            // Identification is optional; an unrecognized device must still serve battery.
+            self.deadline = now + self.reply_limit.min(Duration::from_secs(2));
+            return actions
+                .into_iter()
+                .map(|action| match action {
+                    Action::WakeAt(_) => Action::WakeAt(self.deadline),
+                    other => other,
+                })
+                .collect();
+        }
         match self.request.expect("a request is running") {
             Request::Battery => self.send(Step::Battery, battery_query(), now),
             Request::ReadNoise => self.read_noise(NoiseRead::Report, now),
+            Request::SetNoise(_) if self.noise_profile == NoiseProfile::Unknown => {
+                self.finish(Err(SessionError::UnknownNoiseProfile))
+            }
             Request::SetNoise(target) => self.read_noise(NoiseRead::BeforeSet(target), now),
             Request::Gestures => self.send(Step::Gestures, gesture_query(), now),
         }
@@ -354,6 +405,13 @@ impl Session {
                 self.capabilities = Some(capability_bits(&frame.payload).unwrap_or_default());
                 self.begin(now)
             }
+            Step::Product => {
+                if let [0, low, middle, high, ..] = frame.payload.as_slice() {
+                    let id = u32::from_le_bytes([*low, *middle, *high, 0]);
+                    self.noise_profile = NoiseProfile::for_product_id(id);
+                }
+                self.begin(now)
+            }
             Step::Battery => match parse_battery(&frame.payload) {
                 Ok(levels) => self.finish(Ok(Response::Battery { levels, raw: raw() })),
                 Err(error) => self.invalid("battery reply", error.to_string(), &frame),
@@ -368,7 +426,12 @@ impl Session {
             Step::SetAck { target, previous } => match parse_set_reply(&frame.payload) {
                 // The buds pushed the new mode before acknowledging (*observed*: HeyMelody
                 // traffic with Nord Buds 4, about 2 ms before the acknowledgement).
-                Ok(()) if self.noise_push.and_then(NoiseMode::from_reported) == Some(target) => {
+                Ok(())
+                    if self
+                        .noise_push
+                        .and_then(|raw| self.noise_profile.from_reported(raw))
+                        == Some(target) =>
+                {
                     let current = self.noise_push.take().unwrap_or_default();
                     self.finish(Ok(Response::NoiseSet {
                         previous,
@@ -398,7 +461,7 @@ impl Session {
                 match purpose {
                     NoiseRead::Report => self.finish(Ok(Response::Noise { reported })),
                     NoiseRead::BeforeSet(target)
-                        if NoiseMode::from_reported(reported) == Some(target) =>
+                        if self.noise_profile.from_reported(reported) == Some(target) =>
                     {
                         self.finish(Ok(Response::NoiseSet {
                             previous: reported,
@@ -413,13 +476,18 @@ impl Session {
                                 target,
                                 previous: reported,
                             },
-                            noise_mode_set(target, NOISE_SET_SEQUENCE),
+                            noise_mode_set_with_profile(
+                                target,
+                                NOISE_SET_SEQUENCE,
+                                self.noise_profile,
+                            )
+                            .expect("unknown profiles are refused before starting a write"),
                             now,
                         )
                     }
                     NoiseRead::Verify {
                         target, previous, ..
-                    } if NoiseMode::from_reported(reported) == Some(target) => {
+                    } if self.noise_profile.from_reported(reported) == Some(target) => {
                         self.finish(Ok(Response::NoiseSet {
                             previous,
                             current: reported,
@@ -447,6 +515,7 @@ impl Session {
                     } => self.finish(Err(SessionError::NotApplied {
                         requested: target,
                         reported,
+                        profile: self.noise_profile,
                     })),
                 }
             }
@@ -487,8 +556,164 @@ mod tests {
     }
 
     #[test]
+    fn unknown_models_identify_by_product_id_before_any_noise_write() {
+        for (id, expected) in [
+            (0x067014u32, NoiseProfile::NordBuds4),
+            (0x069010, NoiseProfile::EncoAir4),
+            (0xffffff, NoiseProfile::Unknown),
+        ] {
+            let mut session = Session::with_noise_profile(LIMIT, NoiseProfile::Unknown);
+            session.request(Request::SetNoise(NoiseMode::On), Duration::ZERO);
+            let identify = session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
+            assert_eq!(
+                Frame::decode(&sends(&identify)[0]).unwrap().command,
+                command::PRODUCT
+            );
+            let bytes = id.to_le_bytes();
+            let reply = Frame::new(
+                command::PRODUCT | 0x8000,
+                0x24,
+                vec![0, bytes[0], bytes[1], bytes[2]],
+            )
+            .encode()
+            .unwrap();
+            let next = session.on_bytes(&reply, Duration::ZERO);
+            assert_eq!(session.noise_profile(), expected);
+            if expected == NoiseProfile::Unknown {
+                assert!(sends(&next).is_empty());
+                assert_eq!(done(&next), Some(&Err(SessionError::UnknownNoiseProfile)));
+            } else {
+                assert_eq!(
+                    Frame::decode(&sends(&next)[0]).unwrap().command,
+                    command::TYPED_NOISE
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn missing_or_invalid_product_ids_preserve_battery_and_block_noise_writes() {
+        for response in [
+            None,
+            Some(vec![0xff]),
+            Some(vec![0]),
+            Some(vec![0, 0xff, 0xff, 0xff]),
+        ] {
+            for request in [Request::Battery, Request::SetNoise(NoiseMode::On)] {
+                let mut session = Session::with_noise_profile(LIMIT, NoiseProfile::Unknown);
+                session.request(request, Duration::ZERO);
+                session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
+                let actions = match &response {
+                    Some(payload) => session.on_bytes(
+                        &Frame::new(command::PRODUCT | 0x8000, 0x24, payload.clone())
+                            .encode()
+                            .unwrap(),
+                        Duration::ZERO,
+                    ),
+                    None => session.on_time(Duration::from_secs(2)),
+                };
+                if request == Request::Battery {
+                    assert_eq!(
+                        Frame::decode(&sends(&actions)[0]).unwrap().command,
+                        command::BATTERY
+                    );
+                } else {
+                    assert!(sends(&actions).is_empty());
+                    assert_eq!(
+                        done(&actions),
+                        Some(&Err(SessionError::UnknownNoiseProfile))
+                    );
+                }
+                assert_eq!(session.noise_profile(), NoiseProfile::Unknown);
+            }
+        }
+        for name in [
+            None,
+            Some("Unknown earbuds"),
+            Some("OnePlus Nord Buds 4 Pro"),
+            Some("OPPO Enco Air4 Pro"),
+        ] {
+            assert_eq!(NoiseProfile::for_name(name), NoiseProfile::Unknown);
+        }
+        assert!(
+            crate::noise_mode_set_with_profile(NoiseMode::On, 0, NoiseProfile::Unknown).is_none()
+        );
+    }
+
+    #[test]
+    fn model_profiles_encode_confirm_and_skip_each_mode_consistently() {
+        for (profile, on, off) in [
+            (NoiseProfile::NordBuds4, 0x02, 0x01),
+            (NoiseProfile::EncoAir4, 0x01, 0x02),
+        ] {
+            for (target, reported) in [
+                (NoiseMode::On, on),
+                (NoiseMode::Off, off),
+                (NoiseMode::Transparency, 0x04),
+            ] {
+                let mut session = Session::with_noise_profile(LIMIT, profile);
+                session.request(Request::SetNoise(target), Duration::ZERO);
+                session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
+                let previous = if reported == on { off } else { on };
+                let read = Frame::new(
+                    command::TYPED_NOISE | 0x8000,
+                    NOISE_QUERY_SEQUENCE,
+                    vec![0, 1, 1, previous],
+                )
+                .encode()
+                .unwrap();
+                let actions = session.on_bytes(&read, Duration::ZERO);
+                let writes = sends(&actions);
+                assert_eq!(writes.len(), 1);
+                assert_eq!(Frame::decode(&writes[0]).unwrap().payload, [1, 1, reported]);
+                let push = Frame::new(command::NOTIFY, 0, vec![3, 1, 1, reported])
+                    .encode()
+                    .unwrap();
+                session.on_bytes(&push, Duration::ZERO);
+                let ack = Frame::new(command::SET_NOISE | 0x8000, NOISE_SET_SEQUENCE, vec![0])
+                    .encode()
+                    .unwrap();
+                let finished = session.on_bytes(&ack, Duration::ZERO);
+                assert_eq!(
+                    done(&finished),
+                    Some(&Ok(Response::NoiseSet {
+                        previous,
+                        current: reported,
+                        changed: true
+                    }))
+                );
+
+                // A subsequent request for the reported mode must send no set frame.
+                session.request(Request::SetNoise(target), Duration::ZERO);
+                let current = Frame::new(
+                    command::TYPED_NOISE | 0x8000,
+                    NOISE_QUERY_SEQUENCE,
+                    vec![0, 1, 1, reported],
+                )
+                .encode()
+                .unwrap();
+                let finished = session.on_bytes(&current, Duration::ZERO);
+                assert!(sends(&finished).is_empty());
+                assert_eq!(
+                    done(&finished),
+                    Some(&Ok(Response::NoiseSet {
+                        previous: reported,
+                        current: reported,
+                        changed: false
+                    }))
+                );
+            }
+        }
+        assert_eq!(NoiseProfile::EncoAir4.from_reported(0x10), None);
+        assert_eq!(
+            NoiseProfile::NordBuds4.from_reported(0x10),
+            Some(NoiseMode::On)
+        );
+    }
+
+    #[test]
     fn opens_with_the_capability_query_once() {
-        let mut session = Session::new(LIMIT);
+        let mut session = Session::with_noise_profile(LIMIT, NoiseProfile::NordBuds4);
         let start = session.request(Request::Battery, Duration::ZERO);
         assert_eq!(sends(&start), [CAPABILITIES_QUERY.to_vec()]);
         assert!(start.contains(&Action::WakeAt(LIMIT)));
@@ -518,7 +743,7 @@ mod tests {
 
     #[test]
     fn set_noise_reproduces_the_verified_exchange() {
-        let mut session = Session::new(LIMIT);
+        let mut session = Session::with_noise_profile(LIMIT, NoiseProfile::NordBuds4);
         let at = |ms: u64| Duration::from_millis(ms);
         let mut sent = sends(&session.request(Request::SetNoise(NoiseMode::On), at(0)));
         sent.extend(sends(&session.on_bytes(&h(CAPABILITIES_REPLY), at(40))));
@@ -552,7 +777,7 @@ mod tests {
 
     #[test]
     fn set_noise_reads_back_once_more_then_gives_up_without_resending() {
-        let mut session = Session::new(LIMIT);
+        let mut session = Session::with_noise_profile(LIMIT, NoiseProfile::NordBuds4);
         let at = |ms: u64| Duration::from_millis(ms);
         session.request(Request::SetNoise(NoiseMode::Transparency), at(0));
         session.on_bytes(&h(CAPABILITIES_REPLY), at(10));
@@ -575,7 +800,7 @@ mod tests {
 
     #[test]
     fn no_set_when_the_mode_is_already_active() {
-        let mut session = Session::new(LIMIT);
+        let mut session = Session::with_noise_profile(LIMIT, NoiseProfile::NordBuds4);
         session.request(Request::SetNoise(NoiseMode::Off), Duration::ZERO);
         session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
         let finished =
@@ -593,7 +818,7 @@ mod tests {
 
     #[test]
     fn times_out_ignores_strangers_and_rejects_concurrent_requests() {
-        let mut session = Session::new(LIMIT);
+        let mut session = Session::with_noise_profile(LIMIT, NoiseProfile::NordBuds4);
         session.request(Request::Battery, Duration::ZERO);
         assert_eq!(
             done(&session.request(Request::Gestures, Duration::ZERO)),
@@ -625,7 +850,7 @@ mod tests {
 
     /// A session that read mode "off" and just sent the change to noise cancelling.
     fn changing_to_noise_cancelling() -> Session {
-        let mut session = Session::new(LIMIT);
+        let mut session = Session::with_noise_profile(LIMIT, NoiseProfile::NordBuds4);
         session.request(Request::SetNoise(NoiseMode::On), Duration::ZERO);
         session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
         let sent = session.on_bytes(
@@ -687,7 +912,7 @@ mod tests {
 
     #[test]
     fn device_pushes_become_reports_without_affecting_the_request() {
-        let mut session = Session::new(LIMIT);
+        let mut session = Session::with_noise_profile(LIMIT, NoiseProfile::NordBuds4);
         // Outside any request.
         let pushed = session.on_bytes(&h("aa 0b 00 00 04 02 00 04 00 03 01 01 10"), Duration::ZERO);
         assert_eq!(pushed, [Action::Report(Report::Noise { reported: 0x10 })]);
@@ -715,7 +940,7 @@ mod tests {
 
     #[test]
     fn invalid_replies_keep_their_raw_bytes() {
-        let mut session = Session::new(LIMIT);
+        let mut session = Session::with_noise_profile(LIMIT, NoiseProfile::NordBuds4);
         session.request(Request::Gestures, Duration::ZERO);
         session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
         let finished = session.on_bytes(

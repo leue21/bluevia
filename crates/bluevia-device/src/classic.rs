@@ -14,6 +14,14 @@ use bluevia_core::*;
 pub trait ClassicDriver: Sync {
     fn name(&self) -> &'static str;
 
+    /// An optional model-specific variant, selected from the OS's paired-device metadata.
+    fn for_device(
+        &self,
+        _device: &bluevia_core::classic::ClassicDevice,
+    ) -> Option<&'static dyn ClassicDriver> {
+        None
+    }
+
     /// RFCOMM services this driver speaks over, most preferred first.
     fn services(&self) -> Vec<Uuid>;
 
@@ -39,7 +47,7 @@ pub trait ClassicDriver: Sync {
 
 static SONY: crate::drivers::sony::SonyDriver = crate::drivers::sony::SonyDriver;
 
-static OPO: crate::drivers::opo::OpoClassicDriver = crate::drivers::opo::OpoClassicDriver;
+static OPO: crate::drivers::opo::OpoClassicDriver = crate::drivers::opo::OpoClassicDriver::DEFAULT;
 
 /// Registered Classic drivers, most specific first.
 pub fn drivers() -> [&'static dyn ClassicDriver; 2] {
@@ -132,6 +140,13 @@ pub(crate) async fn open(
         )
         .await?;
         if channel.is_some() {
+            let paired =
+                bounded(cx.timer, cx.limit, "list paired devices", adapter.paired()).await?;
+            let driver = paired
+                .iter()
+                .find(|device| device.address == address)
+                .and_then(|device| driver.for_device(device))
+                .unwrap_or(driver);
             let link = bounded(
                 cx.timer,
                 cx.limit,

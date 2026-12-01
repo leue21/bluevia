@@ -20,7 +20,7 @@ cargo run -p bluevia-cli -- --mock scan
 | `bluevia-device` | Brand-neutral feature model (battery, noise, gestures), GATT drivers (OPO, Battery Service) and Classic drivers (Sony) with SDP service selection, one session runner for all protocols, live device handles with state and change subscriptions; runtime-independent |
 | `bluevia-iobluetooth` | Classic Bluetooth on macOS through IOBluetooth: paired devices, SDP lookup, RFCOMM channels as byte links; one of two crates allowed `unsafe` (with `bluevia-ffi`) |
 | `bluevia-opo` | OPO frame encoding/decoding and battery parsing for some OnePlus/OPPO earbuds; no I/O |
-| `bluevia-sony` | Sony headphone protocol over RFCOMM: frames, acknowledgements and resends, connect sequence, battery and noise control as a sans-IO session; not yet tried on hardware |
+| `bluevia-sony` | Sony headphone protocol over RFCOMM: frames, acknowledgements and resends, connect sequence, battery and noise control as a sans-IO session; WH-1000XM5 status and controls verified in BlueBud on macOS |
 | `bluevia-ffi` | UniFFI bindings for Swift: device list, live device handles, state subscriptions; owns the Tokio runtime; `Bluevia.mock()` for UI work without hardware |
 | `bluevia-cli` | Bounded scanning, service discovery, opt-in reads, text and JSON output |
 
@@ -53,8 +53,10 @@ CoreBluetooth, IOBluetooth and Foundation frameworks.
 
 ## Releasing
 
-Update the workspace version in `Cargo.toml`, refresh `Cargo.lock`, and run
-`make check`. Commit those changes before tagging. Use `vX.Y.Z` tags matching
+Update the workspace version in `Cargo.toml` and the app version/build number in
+`apps/macos/Resources/Info.plist`, refresh `Cargo.lock`, and run `make check`.
+Update `CHANGELOG.md` and build/test BlueBud separately. Commit those changes
+before tagging. Use `vX.Y.Z` tags matching
 the workspace version; leave existing release tags unchanged.
 
 Pushing a version tag releases the `bluevia` CLI:
@@ -86,7 +88,7 @@ does not remove the published release; rerun the failed job after fixing access.
 Generate a formula locally with:
 
 ```sh
-python3 scripts/homebrew-formula.py 0.1.0 /path/to/SHA256SUMS > bluevia.rb
+python3 scripts/homebrew-formula.py 0.2.0 /path/to/SHA256SUMS > bluevia.rb
 ```
 
 ## Continuous integration

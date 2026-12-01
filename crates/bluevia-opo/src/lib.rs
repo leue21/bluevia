@@ -41,6 +41,8 @@ pub const RESPONSE: u128 = 0x0200079a_d102_11e1_9b23_00025b00a5a5;
 pub mod command {
     /// Capability bitmap (sent first; HeyMelody's opening request).
     pub const CAPABILITIES: u16 = 0x0100;
+    /// Product identifier (three little-endian bytes after status).
+    pub const PRODUCT: u16 = 0x0103;
     pub const BATTERY: u16 = 0x0106;
     /// Tap-gesture assignments.
     pub const KEYS: u16 = 0x0108;
@@ -720,6 +722,72 @@ pub enum NoiseMode {
     Off,
 }
 
+/// Model-specific noise-mode bytes; Air4 differs from Nord Buds 4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NoiseProfile {
+    #[default]
+    Unknown,
+    NordBuds4,
+    EncoAir4,
+}
+
+pub struct DeviceProfile {
+    pub name: &'static str,
+    pub product_id: u32,
+    pub noise: NoiseProfile,
+}
+
+pub const DEVICE_PROFILES: [DeviceProfile; 2] = [
+    DeviceProfile {
+        name: "OnePlus Nord Buds 4",
+        product_id: 0x067014,
+        noise: NoiseProfile::NordBuds4,
+    },
+    DeviceProfile {
+        name: "OPPO Enco Air4",
+        product_id: 0x069010,
+        noise: NoiseProfile::EncoAir4,
+    },
+];
+
+impl NoiseProfile {
+    pub fn for_name(name: Option<&str>) -> Self {
+        DEVICE_PROFILES
+            .iter()
+            .find(|profile| name.is_some_and(|name| name.eq_ignore_ascii_case(profile.name)))
+            .map_or(Self::Unknown, |profile| profile.noise)
+    }
+
+    pub fn for_product_id(product_id: u32) -> Self {
+        DEVICE_PROFILES
+            .iter()
+            .find(|profile| profile.product_id == product_id)
+            .map_or(Self::Unknown, |profile| profile.noise)
+    }
+
+    pub fn set_byte(self, mode: NoiseMode) -> Option<u8> {
+        match (self, mode) {
+            (Self::Unknown, _) => None,
+            (Self::EncoAir4, NoiseMode::On) => Some(0x01),
+            (Self::EncoAir4, NoiseMode::Off) => Some(0x02),
+            _ => Some(mode.set_byte()),
+        }
+    }
+
+    pub fn from_reported(self, byte: u8) -> Option<NoiseMode> {
+        match self {
+            Self::Unknown => None,
+            Self::NordBuds4 => NoiseMode::from_reported(byte),
+            Self::EncoAir4 => match byte {
+                0x01 => Some(NoiseMode::On),
+                0x02 => Some(NoiseMode::Off),
+                0x04 => Some(NoiseMode::Transparency),
+                _ => None,
+            },
+        }
+    }
+}
+
 impl NoiseMode {
     pub const ALL: [Self; 3] = [Self::On, Self::Transparency, Self::Off];
 
@@ -764,13 +832,24 @@ pub fn noise_mode_query(sequence: u8) -> Vec<u8> {
 
 /// `aa 0a 00 00 04 04 SEQ 03 00 01 01 MODE`
 pub fn noise_mode_set(mode: NoiseMode, sequence: u8) -> Vec<u8> {
-    Frame::new(
-        command::SET_NOISE,
-        sequence,
-        vec![0x01, 0x01, mode.set_byte()],
+    noise_mode_set_with_profile(mode, sequence, NoiseProfile::NordBuds4)
+        .expect("the Nord Buds 4 mapping is known")
+}
+
+pub fn noise_mode_set_with_profile(
+    mode: NoiseMode,
+    sequence: u8,
+    profile: NoiseProfile,
+) -> Option<Vec<u8>> {
+    Some(
+        Frame::new(
+            command::SET_NOISE,
+            sequence,
+            vec![0x01, 0x01, profile.set_byte(mode)?],
+        )
+        .encode()
+        .expect("a three-byte payload always fits"),
     )
-    .encode()
-    .expect("a three-byte payload always fits")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

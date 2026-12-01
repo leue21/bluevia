@@ -170,3 +170,40 @@ Published Bluest 0.6.9 was downloaded and its adapter source inspected after the
 ## Follow-up evidence
 
 First capture a real GATT service inventory for the intended headphones. If their control service is Classic-only, implement and test an IOBluetooth RFCOMM backend before a driver. Build independent parser fixtures from authorized captures, recording model, firmware, transport, action, expected reply and source provenance. Do not extrapolate commands between models from names alone.
+
+## UGREEN EchoBuds Plus investigation
+
+UGREEN's [product support list](https://uk.ugreen.com/pages/ugreen-product-support-status)
+identifies EchoBuds Plus as WS222. HiTune T8 is a candidate regional name, not
+a reason to reuse another model's commands. After the user connected the buds,
+a read-only SDP query found the standard SPP UUID (`00001101-0000-1000-8000-00805f9b34fb`)
+on RFCOMM channel 6, with a `fff0` service on that same channel. The channel is
+an observation for this connection, not a constant to hardcode. A BLE scan did
+not find an advertising UGREEN device. No vendor protocol reply is captured yet.
+
+Relevant external work reviewed (2026-11-30):
+
+| Project | Evidence | Reuse boundary |
+| --- | --- | --- |
+| [ugreen-headphone-control](https://github.com/tzy3454u/ugreen-headphone-control) | HiTune Max5c RFCOMM controller; README reports Windows testing; ANC commands, framing and checksums inspected | MIT; no code imported |
+| [ugreen-desktop-gui](https://github.com/tung1883/ugreen-desktop-gui) | Studio Pro RFCOMM controls and status/battery layout documented | No license found; protocol facts only |
+| [hitune](https://github.com/TeKuV/hitune) | Max6 Web Bluetooth implementation; protocol.js inspected; command IDs and CRC differ from Max5c research | No license found; protocol facts only |
+| [ugreen-hitune-unlock](https://github.com/luqin2007/ugreen-hitune-unlock) | UGREEN Android app research distinguishes protocol families; gesture UI patch reports HiTune S5 hardware testing | MIT for the project's own code/docs; no vendor assets or model tables imported |
+
+These establish useful protocol-family leads, not EchoBuds Plus compatibility.
+A single read-only candidate status request was prepared: command `04`, length
+`01`, payload `00`, CRC-16/MODBUS, yielding `aa bb cc 04 01 00 31 91`. It has
+now been sent once with explicit user authorization. SDP and RFCOMM opening
+succeeded on channel 6, the write returned success, but no reply arrived during
+a ten-second capture. No settings were changed.
+
+A follow-up facts-only comparison with Gadgetbridge's current
+[UgreenProtocol.kt](https://codeberg.org/Freeyourgadget/Gadgetbridge/src/branch/master/app/src/main/java/nodomain/freeyourgadget/gadgetbridge/service/devices/ugreen/UgreenProtocol.kt)
+and `CheckSums.getCRC16ansi` confirms that the candidate is the same Max5c
+status request, including the CRC-16/MODBUS parameters. Its Max5c initialization
+sends status before version, so that source provides no evidence that this
+query requires a preceding version handshake. No implementation was imported.
+
+EchoBuds compatibility remains unestablished. Capture manufacturer-app startup
+traffic to identify the actual transport, initialization and read request before
+adding a device driver or enabling mode changes.

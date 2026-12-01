@@ -92,6 +92,11 @@ pub trait Characteristic: Send + Sync {
 /// Explicitly disconnect after use, including on failures. Drop alone is not async cleanup.
 /// Disconnect requires exclusive access: drop service handles and streams first.
 pub trait Connection: Send + Sync {
+    /// Cached device name, when available, for model-specific protocol selection.
+    fn device_name(&self) -> Option<&str> {
+        None
+    }
+
     fn services(&self) -> Operation<'_, Vec<Service<'_>>>;
     fn disconnect(&mut self) -> Operation<'_, ()>;
 }

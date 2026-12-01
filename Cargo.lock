@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "bluevia-bluest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bluest",
  "bluevia-core",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "bluevia-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bluevia-bluest",
  "bluevia-core",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "bluevia-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-core",
  "serde",
@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "bluevia-device"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bluevia-core",
  "bluevia-mock",
@@ -228,12 +228,13 @@ dependencies = [
  "bluevia-sony",
  "futures-channel",
  "futures-util",
+ "serde",
  "tokio",
 ]
 
 [[package]]
 name = "bluevia-ffi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bluevia-bluest",
  "bluevia-core",
@@ -246,7 +247,7 @@ dependencies = [
 
 [[package]]
 name = "bluevia-iobluetooth"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bluevia-core",
  "objc2",
@@ -256,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "bluevia-mock"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bluevia-core",
  "futures-core",
@@ -266,11 +267,11 @@ dependencies = [
 
 [[package]]
 name = "bluevia-opo"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "bluevia-sony"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "bumpalo"

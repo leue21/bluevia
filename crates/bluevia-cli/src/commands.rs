@@ -8,6 +8,9 @@ use std::{future::Future, time::Duration};
 use tokio::time::timeout;
 
 pub enum Outcome {
+    Devices {
+        groups: Vec<bluevia_device::identity::DeviceGroup>,
+    },
     Scan {
         devices: Vec<Advertisement>,
     },
@@ -98,6 +101,7 @@ pub fn is_classic_target(source: &Source, id: &DeviceId) -> bool {
 /// The backend `command` uses with `source`.
 pub fn backend_for(command: &Command, source: &Source) -> &'static str {
     match command {
+        Command::Devices { .. } if matches!(source, Source::Native) => "native",
         Command::Battery { id, .. } | Command::Anc { id, .. } | Command::Monitor { id, .. }
             if is_classic_target(source, id) =>
         {
@@ -110,7 +114,7 @@ pub fn backend_for(command: &Command, source: &Source) -> &'static str {
 impl Outcome {
     pub fn complete(&self) -> bool {
         match self {
-            Self::Scan { .. } | Self::Paired { .. } => true,
+            Self::Scan { .. } | Self::Paired { .. } | Self::Devices { .. } => true,
             Self::Inspect { report, .. } => report.complete(),
             Self::Read { cleanup_error, .. }
             | Self::Write { cleanup_error, .. }
@@ -148,6 +152,28 @@ pub fn backend_name(source: &Source) -> &'static str {
 /// Runs every command except `watch`, which streams; see [`crate::watch`].
 pub async fn execute(command: Command, source: &Source) -> std::result::Result<Outcome, Failure> {
     match command {
+        Command::Devices { duration, timeout } => {
+            let adapter = open_adapter(source, timeout).await?;
+            let timer = crate::timer::TokioTimer::new();
+            #[cfg(all(feature = "native", target_os = "macos"))]
+            let native_classic = bluevia_iobluetooth::IoBluetoothAdapter;
+            #[cfg(all(feature = "native", target_os = "macos"))]
+            let classic = matches!(source, Source::Native)
+                .then_some(&native_classic as &dyn bluevia_core::classic::ClassicAdapter);
+            #[cfg(not(all(feature = "native", target_os = "macos")))]
+            let classic = None;
+            let listing = bluevia_device::discovery::list(
+                Some(adapter.as_ref()),
+                classic,
+                duration,
+                &timer,
+                timeout,
+            )
+            .await?;
+            Ok(Outcome::Devices {
+                groups: bluevia_device::identity::group(&listing.endpoints(), &[]),
+            })
+        }
         Command::Paired { timeout } => paired(source, timeout).await,
         Command::Scan {
             filter,

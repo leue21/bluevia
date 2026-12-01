@@ -107,6 +107,8 @@ pub struct DeviceEntry {
     /// for Classic, when the OS's cached service records list a supported service.
     pub supported: bool,
     pub rssi: Option<i16>,
+    /// Cached driver identity, when known; not proof that endpoints are one physical unit.
+    pub driver: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -528,27 +530,94 @@ impl Bluevia {
 }
 
 fn entries(listing: discovery::Listing) -> Vec<DeviceEntry> {
-    let mut entries: Vec<DeviceEntry> = listing
-        .ble
+    listing.endpoints().into_iter().map(Into::into).collect()
+}
+
+impl From<Transport> for bluevia_device::identity::Transport {
+    fn from(value: Transport) -> Self {
+        match value {
+            Transport::Ble => Self::Ble,
+            Transport::Classic => Self::Classic,
+        }
+    }
+}
+
+impl From<bluevia_device::identity::Endpoint> for DeviceEntry {
+    fn from(entry: bluevia_device::identity::Endpoint) -> Self {
+        Self {
+            id: entry.id,
+            name: entry.name,
+            transport: match entry.transport {
+                bluevia_device::identity::Transport::Ble => Transport::Ble,
+                bluevia_device::identity::Transport::Classic => Transport::Classic,
+            },
+            connected: entry.connected,
+            supported: entry.supported,
+            rssi: entry.rssi,
+            driver: entry.driver,
+        }
+    }
+}
+
+impl From<DeviceEntry> for bluevia_device::identity::Endpoint {
+    fn from(entry: DeviceEntry) -> Self {
+        Self {
+            id: entry.id,
+            name: entry.name,
+            transport: entry.transport.into(),
+            connected: entry.connected,
+            supported: entry.supported,
+            rssi: entry.rssi,
+            driver: entry.driver,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DeviceAssociation {
+    pub id: String,
+    pub endpoint_keys: Vec<String>,
+    pub preferred_key: Option<String>,
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct DeviceGroupInfo {
+    pub id: String,
+    pub name: Option<String>,
+    pub entries: Vec<DeviceEntry>,
+    pub primary_key: String,
+    pub connected: bool,
+}
+
+#[uniffi::export]
+pub fn device_endpoint_key(transport: Transport, id: String) -> String {
+    bluevia_device::identity::endpoint_key(transport.into(), &id)
+}
+
+#[uniffi::export]
+pub fn group_devices(
+    entries: Vec<DeviceEntry>,
+    associations: Vec<DeviceAssociation>,
+) -> Vec<DeviceGroupInfo> {
+    let endpoints: Vec<_> = entries.into_iter().map(Into::into).collect();
+    let associations: Vec<_> = associations
         .into_iter()
-        .map(|ad| DeviceEntry {
-            id: ad.id.0,
-            name: ad.name,
-            transport: Transport::Ble,
-            connected: ad.system_connected,
-            supported: true,
-            rssi: ad.rssi,
+        .map(|association| bluevia_device::identity::Association {
+            id: association.id,
+            endpoint_keys: association.endpoint_keys,
+            preferred_key: association.preferred_key,
         })
         .collect();
-    entries.extend(listing.classic.into_iter().map(|e| DeviceEntry {
-        id: e.device.address,
-        name: e.device.name,
-        transport: Transport::Classic,
-        connected: e.device.connected,
-        supported: e.driver.is_some(),
-        rssi: None,
-    }));
-    entries
+    bluevia_device::identity::group(&endpoints, &associations)
+        .into_iter()
+        .map(|group| DeviceGroupInfo {
+            id: group.id,
+            name: group.name,
+            entries: group.entries.into_iter().map(Into::into).collect(),
+            primary_key: group.primary_key,
+            connected: group.connected,
+        })
+        .collect()
 }
 
 fn runtime() -> Result<Runtime> {

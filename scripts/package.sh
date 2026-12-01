@@ -20,6 +20,10 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE"
 cp "target/$TARGET/release/bluevia" "$STAGE/bluevia"
 cp LICENSE README.md "$STAGE/"
+# Keep the README's app screenshots available when reading an extracted archive.
+mkdir -p "$STAGE/docs"
+cp -R docs/screenshots "$STAGE/docs/"
+cp CHANGELOG.md "$STAGE/"
 if command -v cargo-about >/dev/null 2>&1; then
     cargo about generate --fail about.hbs -o "$STAGE/THIRD_PARTY_LICENSES.txt"
 elif [ -n "${CI:-}" ]; then

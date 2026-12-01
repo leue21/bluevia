@@ -306,3 +306,30 @@ Steps, each keeping the CLI and all tests working:
 3. Live device handles, then UniFFI bindings and a macOS menu-bar app (see
    "Live device handles: the base for a GUI").
 4. Validate Linux/Windows, then Kotlin bindings.
+
+## Logical devices and endpoint identity (2026-12-01)
+
+`bluevia-device::identity` resolves backend-local endpoints into logical groups
+without I/O. Endpoint keys include transport; group IDs anchor on endpoint keys,
+not names or product IDs. Raw scan/paired APIs remain available. A new CLI
+`devices` command and the UniFFI `group_devices` function share this resolver.
+Swift presents its result rather than implementing alias or transport rules.
+
+`bluevia-device::profiles` owns the current identity hints and control transport
+preferences. Alias matching requires a supported Classic driver, a known family
+rule and uniqueness in both directions. Sony LE aliases prefer Classic controls;
+Enco Air4 prefers Classic and Nord Buds 4 retains the connected BLE preference.
+Two same-named devices, unknown aliases and ambiguous profile matches stay
+separate. These hints do not establish a cryptographically verified unit identity.
+
+BlueBud stores opaque endpoint associations and working preferences locally after
+a remembered group answers successfully. Stable endpoint links survive renames;
+conflicting associations are rejected by the resolver. Old name-based auto-open
+preferences are not migrated by name, so users must enable auto-open once using
+the new endpoint-based group IDs. The CLI accepts no such implicit app-specific
+preferences and currently groups discovery evidence only.
+
+Tests cover same-name units, alias ambiguity, driver evidence, endpoint-key
+transport scope, profile preferences, missing endpoints, renames and conflicting
+associations, plus the Swift binding/storage round trip and mock CLI output.
+No cross-transport identity probes or private macOS APIs were added.
