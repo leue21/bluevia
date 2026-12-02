@@ -1,15 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- BlueBud app icon, "bud with a sprout" (2026-11-30): an in-ear bud seen from the front,
-       its ear tip forward and a vertical stem (a diagonal one read as a magnifying glass),
-       with a sprout on top. The rounded square follows the macOS icon grid: 824 px on a
-       1024 px canvas. -->
+  <!-- Two broad leaves above a compact earbud. The complete silhouette is centered
+       on the macOS icon grid: an 824 px rounded square on a 1024 px canvas. -->
   <title>BlueBud</title>
   <rect x="100" y="100" width="824" height="824" rx="185" fill="#2563EB"/>
-  <path d="M622 304 Q636 248 674 202" fill="none" stroke="#86EFAC" stroke-width="30" stroke-linecap="round"/>
-  <path d="M674 202 Q754 122 852 162 Q780 260 674 202 Z" fill="#86EFAC"/>
-  <path d="M674 202 Q612 106 520 126 Q570 218 674 202 Z" fill="#86EFAC"/>
-  <rect x="556" y="560" width="112" height="306" rx="52" fill="#FFFFFF"/>
-  <ellipse cx="604" cy="472" rx="214" ry="176" transform="rotate(-14 604 472)" fill="#FFFFFF"/>
-  <ellipse cx="428" cy="566" rx="126" ry="134" fill="#BFDBFE"/>
-  <ellipse cx="400" cy="594" rx="50" ry="58" fill="#1D4ED8"/>
+  <g transform="translate(0 10)">
+    <path d="M551 422 Q550 365 542 322" fill="none" stroke="#86EFAC" stroke-width="34" stroke-linecap="round"/>
+    <path d="M542 330 C424 345 318 298 300 218 C418 197 518 228 542 330 Z" fill="#86EFAC"/>
+    <path d="M542 330 C538 220 622 177 724 188 C714 300 645 350 542 330 Z" fill="#86EFAC"/>
+    <g transform="translate(512 600) scale(0.76) translate(-559 -580)">
+      <rect x="556" y="560" width="112" height="306" rx="52" fill="#FFFFFF"/>
+      <ellipse cx="604" cy="472" rx="214" ry="176" transform="rotate(-14 604 472)" fill="#FFFFFF"/>
+      <ellipse cx="428" cy="566" rx="126" ry="134" fill="#BFDBFE"/>
+      <ellipse cx="400" cy="594" rx="50" ry="58" fill="#1D4ED8"/>
+    </g>
+  </g>
 </svg>

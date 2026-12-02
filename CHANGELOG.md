@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Centered app and menu-bar icons with two broad leaves and a smaller earbud
+  for better recognition at small sizes.
+- Transient macOS capsule notifications for headphone connections and confirmed
+  noise-mode changes, with a device icon and battery ring; duplicate mode reports
+  and initial noise reads do not generate change alerts.
 - Apple Silicon BlueBud app archives with bundled licenses, checksums, and an
   ad hoc signature; notarization remains pending.
 - A `bluebud` cask in `leue21/tap`, generated from release checksums alongside

@@ -4,14 +4,17 @@ import Foundation
 /// Forwards state changes from bluevia's runtime thread to the model on the main actor.
 final class StateRelay: StateListener, @unchecked Sendable {
     private weak var model: AppModel?
+    private let sessionID: UUID
 
-    init(model: AppModel) {
+    init(model: AppModel, sessionID: UUID) {
         self.model = model
+        self.sessionID = sessionID
     }
 
     func onState(state: State) {
+        let sessionID = sessionID
         Task { @MainActor [weak model] in
-            model?.update(state)
+            model?.update(state, sessionID: sessionID)
         }
     }
 }
@@ -79,6 +82,9 @@ final class AppModel: ObservableObject {
     private var linkWasOpen = false
     private var poller: Task<Void, Never>?
     private var associations: [SavedDeviceAssociation]
+    private var sessionID = UUID()
+    private var notificationPolicy = DeviceNotificationPolicy()
+    private let notifications = DeviceNotificationPresenter()
 
     private static let rememberedKey = "rememberedDeviceGroups.v1"
     private static let associationsKey = "deviceAssociations.v1"
@@ -145,6 +151,9 @@ final class AppModel: ObservableObject {
         guard let now = try? await bluevia.listConnectedDevices() else { return }
         held = now
         regroup()
+        for notification in notificationPolicy.connections(groups) {
+            notifications.show(notification)
+        }
         // A device that is no longer connected may be opened automatically again later.
         autoOpened = autoOpened.filter { id in groups.first { $0.id == id }?.connected ?? false }
         if state?.link == .closed {
@@ -185,6 +194,7 @@ final class AppModel: ObservableObject {
     func open(_ entry: DeviceEntry, remember: Bool = true) async {
         guard let bluevia else { return }
         close()
+        let sessionID = self.sessionID
         selected = entry
         expanded = true
         message = nil
@@ -195,10 +205,14 @@ final class AppModel: ObservableObject {
         }
         do {
             let device = try await bluevia.open(id: entry.id, transport: entry.transport)
+            guard self.sessionID == sessionID else {
+                device.close()
+                return
+            }
             self.device = device
-            device.subscribe(listener: StateRelay(model: self))
-            let answered = await read(device)
-            guard selected?.id == entry.id, selected?.transport == entry.transport else { return }
+            device.subscribe(listener: StateRelay(model: self, sessionID: sessionID))
+            let answered = await read(device, sessionID: sessionID)
+            guard self.sessionID == sessionID else { return }
             if answered, let group = selectedGroup, remembered.contains(group.id) {
                 saveAssociation(group, preferred: entry)
             }
@@ -210,13 +224,16 @@ final class AppModel: ObservableObject {
                 await open(classic, remember: false)
             }
         } catch {
+            guard self.sessionID == sessionID else { return }
             message = Self.describe(error)
         }
     }
 
-    fileprivate func update(_ state: State) {
+    fileprivate func update(_ state: State, sessionID: UUID) {
+        guard self.sessionID == sessionID else { return }
         if state.link == .open { linkWasOpen = true }
         if state.link == .closed {
+            if let group = selectedGroup { notificationPolicy.disconnected(group.id) }
             // Values from a closed link are no longer current; the next check reopens or
             // closes it.
             self.state = State(
@@ -226,15 +243,24 @@ final class AppModel: ObservableObject {
             return
         }
         self.state = state
+        if let group = selectedGroup, state.link == .open {
+            if let notification = notificationPolicy.state(state, group: group) {
+                notifications.show(notification)
+            } else {
+                notifications.refresh(DeviceNotificationPolicy.snapshot(
+                    group: group, state: state, reason: .connected))
+            }
+        }
     }
 
-    private func read(_ device: Device) async -> Bool {
+    private func read(_ device: Device, sessionID: UUID) async -> Bool {
         var notes: [String] = []
         var answered = false
         for (feature, read) in [
             ("Battery", { _ = try await device.battery() }),
             ("Noise", { _ = try await device.noise(set: nil) }),
         ] as [(String, () async throws -> Void)] {
+            guard self.sessionID == sessionID else { return false }
             do {
                 try await read()
                 answered = true
@@ -244,7 +270,7 @@ final class AppModel: ObservableObject {
                 notes.append("\(feature): \(Self.describe(error))")
             }
         }
-        if !notes.isEmpty { message = notes.joined(separator: "\n") }
+        if self.sessionID == sessionID, !notes.isEmpty { message = notes.joined(separator: "\n") }
         return answered
     }
 
@@ -266,6 +292,8 @@ final class AppModel: ObservableObject {
     }
 
     func close() {
+        sessionID = UUID()
+        notificationPolicy.beginSession()
         device?.close()
         device = nil
         state = nil

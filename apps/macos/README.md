@@ -1,4 +1,4 @@
-<img src="Resources/AppIcon.svg" width="128" alt="BlueBud icon: a white earbud with a green sprout on blue">
+<img src="Resources/AppIcon.svg" width="128" alt="BlueBud icon: a white earbud with two green leaves on blue">
 
 # BlueBud for macOS
 
@@ -10,6 +10,14 @@ write; it counts only when the device reports the new mode.
 Expanded device details show a labeled Model row. Hovering over the open device's
 name or Model row shows its firmware version when supplied by the driver (currently Sony).
 Displaying this information does not send an additional query to the device.
+
+A capsule below the menu bar briefly shows the device name, noise mode, and a
+battery ring when supported headphones connect or a confirmed noise mode changes.
+It disappears after three seconds, never takes focus, and does not intercept
+clicks. Initial noise reads and repeated reports do not produce change alerts.
+The ring uses the lowest known earphone battery level, excluding the case;
+unknown battery is shown as a dash. It uses existing discovery/state updates and
+does not send extra device commands or require Notification Center permission.
 
 Install on Apple Silicon macOS 14+ once a release includes a BlueBud archive:
 
@@ -67,7 +75,7 @@ device once, to avoid silently binding an old name to a different physical unit.
 After building, `swift test` runs grouping/binding/persistence regression tests
 without accessing Bluetooth hardware.
 
-The icon (variant A1, "bud with a sprout") is drawn in `Resources/AppIcon.svg`;
+The icon (a centered, compact earbud with two broad leaves) is drawn in `Resources/AppIcon.svg`;
 `make-icon.sh` regenerates the committed `Resources/AppIcon.icns` from it (needs
 `rsvg-convert`). The menu-bar icon is the same bud as an outline, drawn in code
 (`MenuBarIcon.swift`) as a template image. Checked on hardware with OnePlus Nord
