@@ -1,46 +1,22 @@
-# Bluevia
+# BlueBud by Bluevia
 
-Bluetooth headphone and earbud controls for the command line and the macOS menu
-bar: battery levels, noise cancellation, transparency, and live updates.
+**Play audio through two pairs of Bluetooth headphones on one Mac.** Connect
+both pairs and turn on [Shared Audio](#shared-audio) in the BlueBud menu bar.
+Adjust each pair’s volume independently where macOS supports it.
 
 [![CI](https://github.com/leue21/bluevia/actions/workflows/ci.yml/badge.svg)](https://github.com/leue21/bluevia/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/leue21/bluevia)](https://github.com/leue21/bluevia/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**[Shared Audio](#shared-audio) lets two people listen to the same Mac through
-two pairs of Bluetooth headphones.** Connect both pairs and turn on **Shared Audio**
-in [BlueBud](apps/macos/README.md) from the menu bar. BlueBud handles the macOS
-Multi-Output Device setup for you.
+[![BlueBud demo with sample devices and levels. Shared Audio sends playback to both pairs, then the Soundcore volume drops while the OPPO volume stays fixed.](docs/screenshots/bluebud-demo.gif)](#shared-audio)
 
-[Check device compatibility](docs/compatibility.md) · [Report a device or request support](CONTRIBUTING.md)
-
-<table>
-  <tr>
-    <td valign="top"><img src="docs/screenshots/bluebud-shared-audio.png" width="340" alt="BlueBud showing Shared Audio enabled for OPPO Enco Air4 and X08, with two active speaker icons and independent volume sliders"><br>Shared Audio preview with sample battery levels</td>
-    <td valign="top"><img src="docs/screenshots/bluebud-sony-controls.png" width="320" alt="BlueBud showing Sony WH-1000XM5 noise controls, battery level, and model information"><br>Sony WH-1000XM5 controls in an earlier build</td>
-  </tr>
-</table>
-
-Bluevia provides the `bluevia` CLI, reusable Rust libraries, and Swift bindings.
-BlueBud is the macOS menu-bar app. [Install the app or CLI](#install).
-
-> **Early development:** Bluevia and BlueBud are experimental. Hardware validation
-> currently covers OnePlus Nord Buds 4, OPPO Enco Air4, Sony WH-1000XM5, Soundcore Life Q30, and X08 on macOS.
-> Control features vary by device, and APIs and command
-> output may change. See [what changed in v0.3.0](CHANGELOG.md#030).
-
-- **Headphone controls:** battery levels, charging status, active noise
-  cancellation (ANC), transparency mode, and live device updates.
-- **BLE tools:** scan advertisements, inspect GATT services, read and write
-  characteristics, and stream notifications.
-- **Scriptable output:** text, JSON, and NDJSON; in-memory mocks and offline
-  capture replay for development without Bluetooth hardware.
-
-See [supported devices](#supported-devices) for features and hardware validation.
+[Download BlueBud](https://github.com/leue21/bluevia/releases/latest) · [Install the CLI](#bluevia-cli) · [Check compatibility](docs/compatibility.md) · [Report a device](CONTRIBUTING.md)
 
 ## Install
 
-BlueBud app on Apple Silicon macOS 14+ (available from v0.3.0):
+### BlueBud for Apple Silicon Macs
+
+Requires macOS 14 or later.
 
 ```sh
 brew install --cask leue21/tap/bluebud
@@ -50,7 +26,13 @@ The app is ad hoc signed and not notarized. macOS may require first-launch
 approval in System Settings → Privacy & Security; see [Apple's guidance](https://support.apple.com/en-us/102445).
 Bluetooth permission may need to be granted again after updates.
 
-CLI on Apple Silicon macOS or x86_64/ARM64 Linux:
+### Bluevia CLI
+
+Bluevia is the open-source Bluetooth toolkit behind BlueBud. Use the CLI on
+Apple Silicon macOS or x86_64/ARM64 Linux to check battery levels, control noise
+cancellation and transparency on supported headphones, or inspect BLE services.
+It supports JSON, NDJSON and offline replay. The project also provides Rust
+libraries and Swift bindings.
 
 ```sh
 brew install leue21/tap/bluevia
@@ -119,6 +101,14 @@ schemas, timeouts, and exit codes. Run `bluevia help <command>` for command opti
 
 ## Supported devices
 
+BlueBud and Bluevia are experimental. Features vary by device and firmware,
+and CLI output may change. See the [hardware test results](docs/compatibility.md)
+for five models, including the Soundcore Life Q30.
+
+**Help expand device support.** Choose **Report Compatibility…** in BlueBud
+or run `bluevia diagnose` for a local preview. [Share your results or request
+support](CONTRIBUTING.md) even if only one feature works. Nothing uploads automatically.
+
 | Device or protocol | Features | Status |
 | --- | --- | --- |
 | **OnePlus Nord Buds 4** | Left/right/case battery, charging, ANC/transparency/off, live battery and noise-mode updates | Tested on macOS over BLE, including setting all three noise modes and confirming their meaning against HeyMelody |
@@ -126,7 +116,7 @@ schemas, timeouts, and exit codes. Run `bluevia help <command>` for command opti
 | OnePlus Nord Buds 4 gestures | Read gesture assignments | Implemented from a captured HeyMelody reply; querying with bluevia has not been validated on hardware |
 | Other OnePlus / OPPO earbuds | OPO protocol driver | Compatibility unverified; sharing a brand does not establish protocol support |
 | BLE Battery Service (`180f`) | Battery level | Generic driver; requires an exposed Battery Service |
-| Classic Bluetooth audio on macOS (unreleased) | Connection and cached battery readings, including individual earbuds and case when available | Selected by cached audio services. Sony and OPO controls take priority. |
+| Classic Bluetooth audio on macOS (v0.4.0+) | Connection and cached battery readings, including individual earbuds and case when available | Selected by cached audio services. Sony and OPO controls take priority. |
 | **Soundcore Life Q30** | Connection and single battery level on macOS | Tested with the generic headset driver over Bluetooth Classic. |
 | **X08** | Connection and single battery level on macOS | Single level tested in v0.3.0. Now recognized by the generic headset driver. |
 | **Sony WH-1000XM5** | Battery and current noise-control status over Classic Bluetooth RFCOMM | Status read successfully in BlueBud on macOS (firmware 2.5.1); controls confirmed by the user. Resolved connection investigation: [issue #1](https://github.com/leue21/bluevia/issues/1) |
