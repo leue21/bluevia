@@ -159,6 +159,7 @@ pub fn outcome(
                 let source = match report.protocol {
                     crate::battery::Protocol::Opo => "OPO protocol (OnePlus/OPPO)",
                     crate::battery::Protocol::BatteryService => "Battery Service (180f)",
+                    crate::battery::Protocol::HeadsetBattery => "macOS headset battery",
                     crate::battery::Protocol::Sony => "Sony protocol (RFCOMM)",
                 };
                 writeln!(out, "Device   {}", device.label())?;
@@ -176,7 +177,12 @@ pub fn outcome(
                         (None, None) => "Battery".to_owned(),
                     };
                     if !component.known {
-                        writeln!(out, "{label:<8} unknown (no bud in the case)")?;
+                        let reason = if component.name == Some("case") {
+                            " (no bud in the case)"
+                        } else {
+                            ""
+                        };
+                        writeln!(out, "{label:<8} unknown{reason}")?;
                         continue;
                     }
                     let charging = if component.charging == Some(true) {

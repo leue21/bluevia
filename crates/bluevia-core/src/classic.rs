@@ -21,6 +21,11 @@ pub struct ClassicDevice {
 pub trait ClassicAdapter: Send + Sync {
     fn paired(&self) -> Operation<'_, Vec<ClassicDevice>>;
 
+    /// Single headset level cached by the OS. None means no reading is available.
+    fn headset_battery<'a>(&'a self, _address: &'a str) -> Operation<'a, Option<u8>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Which of `services` the OS's cached service records list for the device, from its
     /// last service query. Never contacts the device; an adapter without a cache returns
     /// none.

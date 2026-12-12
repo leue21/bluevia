@@ -1,12 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-- Centered app and menu-bar icons with two broad leaves and a smaller earbud
-  for better recognition at small sizes.
+### Shared Audio for macOS
+
+- Play the Mac’s default audio through two Bluetooth headsets at once. Connect
+  exactly two outputs and turn on **Shared Audio** in the BlueBud menu bar.
+- Adjust volume separately on supported headsets. Select a speaker icon to
+  return to one output without changing the expanded device controls.
+- See which outputs are active, including those in an existing macOS
+  Multi-Output Device. BlueBud preserves external audio configurations.
+- Verified routing and independent volume settings with OPPO Enco Air4 and X08.
+  Bluetooth latency can differ between devices. Apps with their own output
+  selection may bypass the default route.
+
+### BlueBud and device support
+
+- Show connected devices first, with battery levels and charging indicators.
+  Expand a device for compact noise controls, per-earbud readings and device
+  information. Enable optional alerts for battery levels below 20%.
+- Add read-only X08 support in BlueBud and the CLI on macOS. The driver uses
+  an undocumented macOS getter for the single headset level. Missing or zero
+  readings appear as unknown. Noise controls are unavailable for X08.
+- Refresh the app icon and show a native earbuds symbol with monospaced
+  battery digits in the menu bar.
 - Transient macOS capsule notifications for headphone connections and confirmed
   noise-mode changes, with a device icon and battery ring; duplicate mode reports
   and initial noise reads do not generate change alerts.
+
+### Distribution
+
 - Apple Silicon BlueBud app archives with bundled licenses, checksums, and an
   ad hoc signature; notarization remains pending.
 - A `bluebud` cask in `leue21/tap`, generated from release checksums alongside

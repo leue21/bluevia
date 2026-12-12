@@ -252,7 +252,19 @@ pub fn open_classic(
             limit,
             allow_writes: true,
         };
-        let (driver, mut link) = match classic::open(&*adapter, &address, None, &cx).await {
+        let opened = match crate::drivers::x08::matches_address(&*adapter, &address, &cx).await {
+            Ok(true) => {
+                let result =
+                    crate::drivers::x08::serve(&*adapter, &address, &cx, &mut jobs, &shared).await;
+                jobs.close();
+                finish(&shared, result, Ok(()));
+                refuse_all(&mut jobs, closed).await;
+                return;
+            }
+            Ok(false) => classic::open(&*adapter, &address, None, &cx).await,
+            Err(error) => Err(error),
+        };
+        let (driver, mut link) = match opened {
             Ok(opened) => opened,
             Err(error) => {
                 jobs.close();

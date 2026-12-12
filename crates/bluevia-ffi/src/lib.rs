@@ -194,7 +194,7 @@ pub struct BatteryPart {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Battery {
-    /// `opo`, `sony` or `battery_service`.
+    /// `opo`, `sony`, `headset_battery` or `battery_service`.
     pub protocol: String,
     pub parts: Vec<BatteryPart>,
 }
@@ -282,7 +282,7 @@ pub struct State {
     pub link: LinkState,
     /// Why the link closed, when it closed with an error.
     pub closed_reason: Option<String>,
-    /// The driver serving the device (`opo`, `sony`, `battery_service`), once chosen.
+    /// The driver serving the device (`opo`, `sony`, `x08`, `battery_service`), once chosen.
     pub driver: Option<String>,
     pub features: Vec<FeatureKind>,
     pub model: Option<String>,
@@ -419,6 +419,27 @@ impl Bluevia {
             })
             .await??;
         Ok(entries(listing))
+    }
+
+    /// Single cached macOS battery level for a connected Classic endpoint.
+    /// Does not open a control session or issue a headset command.
+    pub async fn cached_headset_battery(&self, address: String) -> Result<Option<u8>> {
+        let Some(adapter) = self.classic() else {
+            return Ok(None);
+        };
+        let level = self
+            .spawn(async move {
+                let timer = TokioTimer::new();
+                bluevia_device::time::bounded(
+                    &timer,
+                    LIMIT,
+                    "cached headset battery",
+                    adapter.headset_battery(&address),
+                )
+                .await
+            })
+            .await??;
+        Ok(level)
     }
 
     /// Opens the device `id` from a listing and keeps it connected until

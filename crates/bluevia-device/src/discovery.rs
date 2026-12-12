@@ -187,6 +187,13 @@ pub async fn classic_entries(
 ) -> Result<Vec<ClassicEntry>> {
     let mut entries = Vec::new();
     for device in paired(adapter, timer, limit).await? {
+        if crate::drivers::x08::matches_device(&device) {
+            entries.push(ClassicEntry {
+                device,
+                driver: Some(crate::drivers::x08::DRIVER),
+            });
+            continue;
+        }
         let mut driver = None;
         for candidate in crate::classic::drivers() {
             let services = candidate.services();

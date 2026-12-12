@@ -114,6 +114,7 @@ impl SdpWaiter {
 
 enum Command {
     Paired(Reply<Result<Vec<ClassicDevice>>>),
+    HeadsetBattery(String, Reply<Result<Option<u8>>>),
     Cached {
         address: String,
         services: Vec<Uuid>,
@@ -212,6 +213,9 @@ fn turn(limit: Duration) {
 fn handle(command: Command, links: &mut HashMap<u64, OpenLink>, next_id: &mut u64) {
     match command {
         Command::Paired(reply) => reply.send(paired()),
+        Command::HeadsetBattery(address, reply) => {
+            reply.send(device(&address).and_then(|device| headset_battery(&device)))
+        }
         Command::Cached {
             address,
             services,
@@ -290,6 +294,22 @@ fn device(address: &str) -> Result<Retained<IOBluetoothDevice>> {
             "not a Bluetooth address (expected e.g. 00-00-5e-00-53-01)",
         )
     })
+}
+
+fn headset_battery(device: &IOBluetoothDevice) -> Result<Option<u8>> {
+    // SAFETY: a plain getter on a retained device on the IOBluetooth thread.
+    if !unsafe { device.isConnected() } {
+        return Err(Error::new(ErrorKind::Disconnected, "headset disconnected"));
+    }
+    // This getter is undocumented. Check both presence and ABI on the running OS.
+    let selector = objc2::sel!(batteryPercentSingle);
+    if device.class().verify_sel::<(), u8>(selector).is_err() {
+        return Ok(None);
+    }
+    // SAFETY: verified a no-argument unsigned byte getter on this class above.
+    let percent: u8 = unsafe { msg_send![device, batteryPercentSingle] };
+    // An unset battery field also reads as zero.
+    Ok((1..=100).contains(&percent).then_some(percent))
 }
 
 fn sdp_uuid(service: Uuid) -> Result<Retained<IOBluetoothSDPUUID>> {
@@ -493,6 +513,11 @@ pub struct IoBluetoothAdapter;
 impl ClassicAdapter for IoBluetoothAdapter {
     fn paired(&self) -> Operation<'_, Vec<ClassicDevice>> {
         Box::pin(ask(Command::Paired))
+    }
+
+    fn headset_battery<'a>(&'a self, address: &'a str) -> Operation<'a, Option<u8>> {
+        let address = address.to_owned();
+        Box::pin(ask(move |reply| Command::HeadsetBattery(address, reply)))
     }
 
     fn cached_services<'a>(

@@ -5,6 +5,7 @@
 //! close the channel. Nothing is sent before a service is found.
 
 use crate::Context;
+use crate::drivers::x08;
 use crate::feature::{BatteryStatus, Feature, NoiseMode, NoiseStatus};
 use crate::time::bounded;
 use bluevia_core::classic::ClassicAdapter;
@@ -67,6 +68,16 @@ pub async fn battery(
     address: &str,
     cx: &Context<'_>,
 ) -> Finished<BatteryStatus> {
+    match x08::matches_address(adapter, address, cx).await {
+        Ok(true) => {
+            return Finished {
+                result: x08::headset_battery(adapter, address, cx).await,
+                cleanup: Ok(()),
+            };
+        }
+        Err(error) => return failed(error),
+        Ok(false) => {}
+    }
     let (driver, mut link) = match open(adapter, address, Feature::Battery, cx).await {
         Ok(opened) => opened,
         Err(error) => return failed(error),
@@ -82,6 +93,13 @@ pub async fn noise(
     requested: Option<NoiseMode>,
     cx: &Context<'_>,
 ) -> Finished<NoiseStatus> {
+    match x08::matches_address(adapter, address, cx).await {
+        Ok(true) => {
+            return failed(x08::unsupported());
+        }
+        Err(error) => return failed(error),
+        Ok(false) => {}
+    }
     let (driver, mut link) = match open(adapter, address, Feature::Noise, cx).await {
         Ok(opened) => opened,
         Err(error) => return failed(error),
@@ -331,6 +349,86 @@ mod tests {
     }
 
     const ADDRESS: &str = "00-00-5e-00-53-01";
+
+    struct X08(Mutex<VecDeque<Option<u8>>>);
+
+    impl ClassicAdapter for X08 {
+        fn paired(&self) -> Operation<'_, Vec<ClassicDevice>> {
+            Box::pin(async {
+                Ok(vec![ClassicDevice {
+                    address: ADDRESS.into(),
+                    name: Some("X08".into()),
+                    connected: true,
+                }])
+            })
+        }
+
+        fn headset_battery<'a>(&'a self, address: &'a str) -> Operation<'a, Option<u8>> {
+            assert_eq!(address, ADDRESS);
+            Box::pin(async {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .ok_or_else(|| Error::new(ErrorKind::Disconnected, "disconnected"))
+            })
+        }
+
+        fn rfcomm_channel<'a>(&'a self, _: &'a str, _: Uuid) -> Operation<'a, Option<u8>> {
+            panic!("X08 should not query SDP")
+        }
+
+        fn open_rfcomm<'a>(&'a self, _: &'a str, _: Uuid) -> Operation<'a, Box<dyn ByteLink>> {
+            panic!("X08 should not open RFCOMM")
+        }
+    }
+
+    #[test]
+    fn x08_uses_cached_battery_only() {
+        let adapter = X08(Mutex::new([Some(90), None].into()));
+        let timer = InstantTimer::default();
+        let cx = cx(&timer);
+        crate::testing::block_on(async {
+            let entries = crate::discovery::classic_entries(&adapter, &timer, cx.limit)
+                .await
+                .unwrap();
+            assert_eq!(entries[0].driver, Some("x08"));
+            assert!(entries[0].device.connected);
+            let status = battery(&adapter, ADDRESS, &cx).await.result.unwrap();
+            assert_eq!(status.protocol, Protocol::HeadsetBattery);
+            assert_eq!(status.components[0].percent, 90);
+            assert!(status.components[0].known);
+            let missing = battery(&adapter, ADDRESS, &cx).await.result.unwrap();
+            assert!(!missing.components[0].known);
+            let error = noise(&adapter, ADDRESS, Some(NoiseMode::On), &cx)
+                .await
+                .result
+                .unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Unsupported);
+        });
+    }
+
+    #[test]
+    fn x08_refreshes_until_disconnect() {
+        let adapter = Arc::new(X08(Mutex::new([Some(90), Some(80)].into())));
+        let (handle, driving) = crate::open_classic(
+            adapter,
+            ADDRESS.into(),
+            Arc::new(InstantTimer::default()),
+            Duration::from_secs(1),
+        );
+        driving
+            .now_or_never()
+            .expect("ends after the last cached reading");
+        let state = handle.state();
+        assert_eq!(state.driver, Some("x08"));
+        assert_eq!(state.capabilities.features, [Feature::Battery]);
+        assert_eq!(state.battery.unwrap().value.components[0].percent, 80);
+        assert!(matches!(
+            state.connection,
+            crate::state::Connection::Closed { reason: Some(_) }
+        ));
+    }
 
     #[test]
     fn battery_over_the_set_2_service() {

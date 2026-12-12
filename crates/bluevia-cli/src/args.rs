@@ -263,7 +263,7 @@ Commands:
   watch      Stream notifications from one characteristic
   write      Write bytes to one characteristic
   exchange   Run a scripted subscribe/write sequence over one connection
-  battery    Show battery levels (OPO, Sony or Battery Service)
+  battery    Show battery levels (OPO, Sony, X08 or Battery Service)
   anc        Show or set noise control (OPO or Sony)
   gestures   Show tap-gesture assignments (OPO protocol)
   paired     List Classic Bluetooth devices paired with this computer (macOS)
@@ -468,7 +468,7 @@ At the start it sends the same read-only queries as `battery` and `anc` without
 a mode, once; it changes no settings. Features the device does not offer are
 shown as notes. Ends on Ctrl-C, after --duration (up to 24h) or when the link
 closes, and closes what it opened. With a paired device's Bluetooth address as
-DEVICE_ID (macOS), it uses the Classic path (Sony over RFCOMM). Unavailable with
+DEVICE_ID (macOS), it uses the Classic path. X08 polls the OS every five seconds. Unavailable with
 --replay. --format text or ndjson; ndjson emits start, state, note and end
 events.
 
@@ -538,6 +538,7 @@ device offers:
                     reports 0% while the buds are out of it, meaning unknown;
                     it is shown as unknown.
                     A bud in the case is shown as (charging).
+  X08 (macOS)       Reads the connected headset’s cached level by paired address.
   Battery Service   Standard service 180f: reads Battery Level (2a19).
   Sony (macOS)      With a paired device's Bluetooth address as DEVICE_ID (see
                     bluevia paired): opens Sony's RFCOMM service (table set 2,

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 struct DeviceNotification: Equatable {
-    enum Reason { case connected, noiseChanged }
+    enum Reason { case connected, noiseChanged, lowBattery }
 
     let deviceID: String
     let name: String
@@ -88,7 +88,7 @@ final class DeviceNotificationPresenter {
 
     /// Fill in a late battery/noise reply without extending the notification's lifetime.
     func refresh(_ notification: DeviceNotification) {
-        guard let current, current.deviceID == notification.deviceID,
+        guard let current, current.reason != .lowBattery, current.deviceID == notification.deviceID,
               let panel, panel.isVisible else { return }
         let updated = DeviceNotification(
             deviceID: notification.deviceID, name: notification.name,

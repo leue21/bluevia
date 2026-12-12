@@ -1,15 +1,34 @@
-<img src="Resources/AppIcon.svg" width="128" alt="BlueBud icon: a white earbud with two green leaves on blue">
+<img src="Resources/AppIcon.png" width="128" alt="BlueBud icon: a white earbud with two green leaves on blue">
 
 # BlueBud for macOS
 
-BlueBud is a menu-bar app on top of `bluevia-ffi`: it lists BLE and paired Classic devices, keeps
-one open, and shows its battery and noise-control mode live, including changes the device
-reports on its own (marked "reported by the device"). Choosing a noise mode is the only
-write; it counts only when the device reports the new mode.
+BlueBud shows connected devices first. **My Devices** contains paired Classic
+and remembered devices that are offline. **Nearby** contains other BLE devices.
+Expand a device by name to open its controls. Only one control session is open
+at a time. Its noise picker shows the selected mode while awaiting confirmation.
+**Device Information** contains model, firmware, driver and automatic opening
+preferences. Closing controls leaves Bluetooth audio connected.
 
-Expanded device details show a labeled Model row. Hovering over the open device's
-name or Model row shows its firmware version when supplied by the driver (currently Sony).
-Displaying this information does not send an additional query to the device.
+The speaker button selects a single output without changing the expanded device.
+A filled speaker marks the Mac’s default route, including active members of a
+Multi-Output Device. Apps with their own output selection can play elsewhere.
+When exactly two Bluetooth outputs are available, **Shared Audio** routes default
+playback to both. Bluetooth latency can differ. Adjust each supported output’s
+volume by expanding its controls or while sharing.
+
+Turning sharing off returns to the previous individual headset, then falls back
+to the expanded headset, the last output explicitly selected in BlueBud or the
+first available headset in the pair. BlueBud remembers that preference locally.
+For sharing managed by macOS, turning the switch off selects one headset and
+leaves the external Multi-Output Device intact. Quitting or losing a headset
+ends BlueBud’s temporary session and attempts to restore the previous output.
+Manual output changes take precedence.
+
+A row shows the lowest known earphone level or the macOS cached headset level.
+Expand for individual readings when available. Unknown case levels are hidden.
+Battery icons turn yellow below 20% and red below 10%. Charging shows a bolt.
+Enable **Low Battery Alerts** in the ellipsis menu for one alert per device
+below 20%. Charging suppresses the alert. Recovery or disconnection resets it.
 
 A capsule below the menu bar briefly shows the device name, noise mode, and a
 battery ring when supported headphones connect or a confirmed noise mode changes.
@@ -19,7 +38,7 @@ The ring uses the lowest known earphone battery level, excluding the case;
 unknown battery is shown as a dash. It uses existing discovery/state updates and
 does not send extra device commands or require Notification Center permission.
 
-Install on Apple Silicon macOS 14+ once a release includes a BlueBud archive:
+Install on Apple Silicon macOS 14+ with BlueBud v0.3.0 or later:
 
 ```sh
 brew install --cask leue21/tap/bluebud
@@ -75,8 +94,7 @@ device once, to avoid silently binding an old name to a different physical unit.
 After building, `swift test` runs grouping/binding/persistence regression tests
 without accessing Bluetooth hardware.
 
-The icon (a centered, compact earbud with two broad leaves) is drawn in `Resources/AppIcon.svg`;
-`make-icon.sh` regenerates the committed `Resources/AppIcon.icns` from it (needs
-`rsvg-convert`). The menu-bar icon is the same bud as an outline, drawn in code
-(`MenuBarIcon.swift`) as a template image. Checked on hardware with OnePlus Nord
+`make-icon.sh` uses macOS tools to regenerate `Resources/AppIcon.icns` from
+`Resources/AppIcon.png`. The menu bar uses the native earbuds symbol with monospaced
+battery digits. The symbol dims when no devices are connected. Checked on hardware with OnePlus Nord
 Buds 4; CI builds the app and runs its Swift tests on macOS.

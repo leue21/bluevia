@@ -8,16 +8,10 @@ struct BlueBudApp: App {
         MenuBarExtra {
             ContentView(model: model)
         } label: {
-            if let title = model.batteryTitle {
-                Label {
-                    Text(title)
-                } icon: {
-                    Image(nsImage: MenuBarIcon.image)
-                }
-                .labelStyle(.titleAndIcon)
-            } else {
-                Image(nsImage: MenuBarIcon.image)
-            }
+            Image(nsImage: MenuBarIcon.image(
+                connected: model.groups.contains(where: \.connected),
+                battery: model.batteryTitle
+            ))
         }
         .menuBarExtraStyle(.window)
     }

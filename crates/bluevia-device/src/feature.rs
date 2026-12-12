@@ -22,6 +22,7 @@ impl Feature {
 pub enum Protocol {
     Opo,
     BatteryService,
+    HeadsetBattery,
     Sony,
 }
 
@@ -29,6 +30,7 @@ impl Protocol {
     pub fn code(self) -> &'static str {
         match self {
             Self::Opo => "opo",
+            Self::HeadsetBattery => "headset_battery",
             Self::BatteryService => "battery_service",
             Self::Sony => "sony",
         }

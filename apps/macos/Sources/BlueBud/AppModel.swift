@@ -1,5 +1,5 @@
 import BlueviaFFI
-import Foundation
+import AppKit
 
 /// Forwards state changes from bluevia's runtime thread to the model on the main actor.
 final class StateRelay: StateListener, @unchecked Sendable {
@@ -26,6 +26,10 @@ struct DeviceGroup: Identifiable, Equatable {
     var name: String? { info.name }
     var entries: [DeviceEntry] { info.entries }
     var connected: Bool { info.connected }
+    var connectedAddress: String? {
+        entries.first { $0.transport == .classic && $0.connected }?.id.lowercased()
+    }
+
     var primary: DeviceEntry {
         entries.first { deviceEndpointKey(transport: $0.transport, id: $0.id) == info.primaryKey }!
     }
@@ -68,6 +72,56 @@ final class AppModel: ObservableObject {
     /// Devices (by group ID) opened automatically when macOS connects them.
     @Published private(set) var remembered: Set<String>
 
+    @Published private(set) var headsetLevels: [String: UInt8] = [:]
+    private var batteryPollID = UUID()
+
+    @Published private(set) var sharedAudio = SharedAudio()
+
+    private static let preferredOutputKey = "preferredOutputAddress"
+    private var lowBatteryAlerts = LowBatteryAlerts()
+
+    func selectOutput(_ output: AudioOutput) {
+        do {
+            try sharedAudio.select(output)
+            UserDefaults.standard.set(output.address, forKey: Self.preferredOutputKey)
+            message = nil
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func setVolume(_ level: Float, on output: AudioOutput) {
+        do {
+            try sharedAudio.setVolume(level, on: output)
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    func reading(for group: DeviceGroup) -> BatteryReading? {
+        let parts = group.contains(selected) ? state?.battery?.value.parts ?? [] : []
+        return BatteryReading(parts: parts, fallback: group.connectedAddress.flatMap { headsetLevels[$0] })
+    }
+
+    func toggleSharedAudio() {
+        do {
+            if sharedAudio.sharing {
+                try sharedAudio.stop(selectedAddress: selectedGroup?.connectedAddress,
+                                     preferredAddress: UserDefaults.standard.string(forKey: Self.preferredOutputKey))
+            } else {
+                try sharedAudio.start()
+            }
+            message = nil
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    @objc private func stopSharingOnQuit(_ notification: Notification) {
+        guard sharedAudio.active else { return }
+        do { try sharedAudio.endSession() } catch { message = error.localizedDescription }
+    }
+
     let isMock: Bool
     private let bluevia: Bluevia?
     private var device: Device?
@@ -104,6 +158,8 @@ final class AppModel: ObservableObject {
             bluevia = nil
             message = Self.describe(error)
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(stopSharingOnQuit(_:)),
+                                               name: NSApplication.willTerminateNotification, object: nil)
         poller = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.pollHeld()
@@ -147,12 +203,39 @@ final class AppModel: ObservableObject {
     /// Asks macOS which devices it holds, updates the list and opens remembered devices
     /// that just connected.
     func pollHeld() async {
+        if !isMock {
+            do {
+                try sharedAudio.refresh()
+            } catch {
+                message = error.localizedDescription
+            }
+        }
         guard let bluevia else { return }
         guard let now = try? await bluevia.listConnectedDevices() else { return }
         held = now
         regroup()
+        let pollID = UUID()
+        batteryPollID = pollID
+        var levels: [String: UInt8] = [:]
+        for address in groups.compactMap(\.connectedAddress) {
+            // An unavailable cached reading must not interrupt discovery or control sessions.
+            levels[address] = try? await bluevia.cachedHeadsetBattery(address: address)
+            guard batteryPollID == pollID else { return }
+        }
+        if levels != headsetLevels { headsetLevels = levels }
         for notification in notificationPolicy.connections(groups) {
             notifications.show(notification)
+        }
+        if UserDefaults.standard.bool(forKey: LowBatteryAlerts.key) {
+            let connected = groups.filter(\.connected)
+            lowBatteryAlerts.retain(Set(connected.map(\.id)))
+            for group in connected {
+                guard let reading = reading(for: group),
+                      lowBatteryAlerts.shouldNotify(group.id, reading) else { continue }
+                notifications.show(DeviceNotification(
+                    deviceID: group.id, name: group.name ?? "Headphones", subtitle: "Low Battery",
+                    symbol: "battery.25", batteryPercent: Int(reading.percent), reason: .lowBattery))
+            }
         }
         // A device that is no longer connected may be opened automatically again later.
         autoOpened = autoOpened.filter { id in groups.first { $0.id == id }?.connected ?? false }
@@ -181,7 +264,9 @@ final class AppModel: ObservableObject {
         var entries = held
         for entry in scanned where !entries.contains(where: { $0.id == entry.id && $0.transport == entry.transport }) {
             // A scanned BLE device not held right now is not connected.
-            entries.append(entry)
+            var nearby = entry
+            nearby.connected = false
+            entries.append(nearby)
         }
         let sorted = DeviceGroup.grouped(entries, associations: associations.map(\.binding))
         if sorted != groups { groups = sorted }

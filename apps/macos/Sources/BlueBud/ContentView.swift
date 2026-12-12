@@ -1,21 +1,32 @@
 import BlueviaFFI
 import SwiftUI
 
-/// Laid out like the macOS Sound menu: a bold title, device rows with a round icon and a
-/// battery line, the open device expanded on a lighter background with its sections, and
-/// plain menu rows at the bottom.
 struct ContentView: View {
     @ObservedObject var model: AppModel
+    @State private var showSaved = false
+    @State private var showNearby = false
     @State private var showAll = false
+    @AppStorage(LowBatteryAlerts.key) private var alerts = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("BlueBud")
-                .font(.headline)
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 6)
-            SectionTitle("Devices")
+            HStack {
+                Text("BlueBud").font(.headline)
+                Spacer()
+                if model.scanning { ProgressView().controlSize(.small) }
+                Menu {
+                    Toggle("Low Battery Alerts", isOn: $alerts)
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel("Notification options")
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
             devices
             if let message = model.message {
                 Text(message)
@@ -35,242 +46,301 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 2)
             }
             MenuRow("Quit BlueBud") { NSApplication.shared.terminate(nil) }
                 .keyboardShortcut("q")
                 .padding(.bottom, 6)
         }
-        .frame(width: 320, alignment: .top)
-        // The window takes the height of what it shows now; without this it keeps the
-        // height of the longer device list and centers the shorter view in it.
+        .frame(width: 340, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .fitWindowHeight()
-        // A full scan the first time; afterwards only macOS's held devices, which is instant.
         .task { if model.groups.isEmpty { await model.refresh() } else { await model.pollHeld() } }
     }
 
-    /// Named devices, connected ones first; unnamed BLE devices only on request.
-    private var shown: [DeviceGroup] {
-        let named = model.groups.filter { $0.name != nil || $0.contains(model.selected) }
-        return showAll ? model.groups : named
-    }
-
-    @ViewBuilder
     private var devices: some View {
-        let hidden = model.groups.count - shown.count
-        ScrollView {
+        let connected = model.groups.filter(\.connected)
+        let others = model.groups.filter { !$0.connected }
+        let saved = others.filter { $0.primary.transport == .classic || model.isRemembered($0) }
+        let nearby = others.filter { $0.primary.transport == .ble && !model.isRemembered($0) }
+        let named = nearby.filter { $0.name != nil || $0.contains(model.selected) }
+        let audio = model.sharedAudio
+        let addresses = Set(connected.compactMap(\.connectedAddress))
+        let extra = audio.outputs.filter { !addresses.contains($0.address) }
+        return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(shown) { group in
-                    DeviceRow(model: model, group: group)
-                    if group.contains(model.selected) && model.expanded {
-                        DeviceDetails(model: model)
+                if connected.isEmpty && extra.isEmpty {
+                    SectionTitle(model.scanning ? "Looking for headphones…" : "No connected devices")
+                } else {
+                    SectionTitle("Connected")
+                    rows(connected)
+                    ForEach(extra, id: \.uid) { output in
+                        HStack {
+                            Text(output.name).lineLimit(1)
+                            Spacer()
+                            OutputButton(model: model, output: output)
+                        }
+                        .padding(.horizontal, 14)
+                        VolumeControl(model: model, output: output)
                     }
                 }
-                if hidden > 0 || showAll {
-                    MenuRow(showAll ? "Hide Unnamed Devices" : "Show \(hidden) Unnamed Devices", secondary: true) {
-                        showAll.toggle()
+                if audio.sharing || audio.outputs.count == 2 {
+                    MenuDivider()
+                    Toggle(isOn: Binding(get: { model.sharedAudio.sharing }, set: { value in
+                        if value != model.sharedAudio.sharing { model.toggleSharedAudio() }
+                    })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Shared Audio")
+                            if audio.sharing && !audio.active {
+                                Text("Managed by macOS").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 5)
+                }
+                if !saved.isEmpty {
+                    MenuDivider()
+                    disclosure("My Devices", count: saved.count, expanded: $showSaved)
+                    if showSaved { rows(saved) }
+                }
+                if !nearby.isEmpty {
+                    disclosure("Nearby", count: nearby.count, expanded: $showNearby)
+                    if showNearby {
+                        rows(showAll ? nearby : named)
+                        if named.count < nearby.count {
+                            MenuRow(showAll ? "Hide Unnamed Devices" : "Show Unnamed Devices", secondary: true) {
+                                showAll.toggle()
+                            }
+                        }
                     }
                 }
             }
         }
-        .frame(maxHeight: 520)
-        .fixedSize(horizontal: false, vertical: shown.count <= 10)
+        .frame(maxHeight: 500)
+        .fixedSize(horizontal: false, vertical: true)
     }
-}
 
-// MARK: - Rows
-
-struct DeviceRow: View {
-    @ObservedObject var model: AppModel
-    let group: DeviceGroup
-    @State private var hovering = false
-
-    private var entry: DeviceEntry { group.primary }
-    private var isOpen: Bool { group.contains(model.selected) }
-
-    /// A Classic device must be connected: opening an absent one only pages it until the
-    /// lookup times out.
-    private var openable: Bool { entry.transport == .ble || entry.connected }
-
-    var body: some View {
+    private func disclosure(_ title: String, count: Int, expanded: Binding<Bool>) -> some View {
         Button {
-            // Like the Sound menu: the open device folds in and out and stays connected.
-            if isOpen {
-                withAnimation(.easeInOut(duration: 0.15)) { model.expanded.toggle() }
-            } else {
-                Task { await model.open(entry) }
-            }
+            expanded.wrappedValue.toggle()
         } label: {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle().fill(isOpen ? Color.accentColor : Color.secondary.opacity(openable ? 0.25 : 0.12))
-                    Image(systemName: entry.transport == .classic ? "headphones" : "earbuds")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(isOpen ? Color.white : Color.primary)
-                }
-                .frame(width: 28, height: 28)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(group.name ?? entry.id)
-                        .lineLimit(1)
-                        .foregroundStyle(openable ? .primary : .secondary)
-                        .modifier(FirmwareHover(firmware: isOpen ? model.state?.firmware : nil))
-                    if isOpen, let line = batteryLine {
-                        line
-                    } else {
-                        Text(subtitle).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                Spacer(minLength: 4)
-                if isOpen && (model.state == nil || model.state?.link == .opening) {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Image(systemName: isOpen && model.expanded ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .opacity(hovering || isOpen ? 1 : 0)
-                }
+            HStack {
+                Text(title).fontWeight(.medium)
+                Spacer()
+                Text("\(count)").monospacedDigit()
+                Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right").font(.caption)
             }
+            .foregroundStyle(.secondary)
             .padding(.horizontal, 14)
-            .padding(.vertical, 4)
+            .padding(.vertical, 5)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!openable && !isOpen)
-        .background(hovering && !isOpen && openable ? Color.primary.opacity(0.08) : Color.clear)
-        .onHover { hovering = $0 }
     }
 
-    private var subtitle: String {
-        let auto = model.isRemembered(group) ? " · opens automatically" : ""
-        switch (entry.transport, group.connected) {
-        case (.ble, true) where isOpen && model.state?.link == .closed: return "Reconnecting…"
-        case (.ble, true): return "Connected" + auto
-        case (.ble, false): return "Nearby"
-        case (.classic, true): return "Connected (Bluetooth Classic)" + auto
-        case (.classic, false): return "Not connected"
+    private func rows(_ groups: [DeviceGroup]) -> some View {
+        ForEach(groups) { group in
+            let expanded = group.contains(model.selected) && model.expanded
+            let output = model.sharedAudio.outputs.first { $0.address == group.connectedAddress }
+            DeviceRow(model: model, group: group, output: output)
+            if let output, expanded || model.sharedAudio.sharing {
+                VolumeControl(model: model, output: output)
+            }
+            if expanded { DeviceDetails(model: model) }
         }
-    }
-
-    /// "earbuds 100%  case 86%", like the AirPods line in the Sound menu.
-    private var batteryLine: Text? {
-        guard let parts = model.state?.battery?.value.parts, !parts.isEmpty else { return nil }
-        let buds = parts.filter { $0.name == "left" || $0.name == "right" }
-        let others = parts.filter { $0.name != "left" && $0.name != "right" }
-        var line = Text("")
-        if !buds.isEmpty {
-            let known = buds.filter(\.known)
-            let level = known.map(\.percent).min().map { "\($0)%" } ?? "–"
-            let charging = buds.contains { $0.charging == true }
-            line = line + Text(Image(systemName: "earbuds")) + Text(" \(level)\(charging ? " ⚡" : "")  ")
-        }
-        for part in others {
-            let symbol = part.name == "case" ? "earbuds.case" : "battery.100"
-            line = line + Text(Image(systemName: symbol)) + Text(" ") + level(of: part) + Text("  ")
-        }
-        return line.font(.caption).foregroundColor(.secondary)
-    }
-
-    private func level(of part: BatteryPart) -> Text {
-        if part.known { return Text("\(part.percent)%") }
-        if let earlier = part.lastKnownPercent { return Text("\(earlier)%").foregroundColor(.secondary.opacity(0.6)) }
-        return Text("–")
     }
 }
 
-/// The open device's sections, on a lighter background like an expanded output device.
-struct DeviceDetails: View {
+private struct OutputButton: View {
     @ObservedObject var model: AppModel
+    let output: AudioOutput
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if model.offersNoise {
-                SectionTitle("Noise Control")
-                ForEach(NoiseChoice.all, id: \.mode) { choice in
-                    CheckRow(
-                        title: choice.title,
-                        symbol: choice.symbol,
-                        checked: shownNoise == choice.mode,
-                        busy: model.settingNoise && model.pendingNoise == choice.mode,
-                        disabled: model.settingNoise || model.state?.noise == nil
-                    ) {
-                        guard choice.mode != model.state?.noise?.value.mode else { return }
-                        Task { await model.setNoise(choice.mode) }
-                    }
-                }
-                if let noise = model.state?.noise, noise.value.mode == nil {
-                    Text("Reported: \(noise.value.description)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 14)
-                }
-            }
-            if let parts = model.state?.battery?.value.parts, !parts.isEmpty {
-                SectionTitle("Battery")
-                HStack(spacing: 18) {
-                    ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
-                        BatteryGauge(part: part)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 4)
-            }
-            if let state = model.state {
-                SectionTitle("Device Information")
-                VStack(spacing: 4) {
-                    LabeledContent("Model", value: state.model ?? model.selectedGroup?.name ?? "Unknown")
-                        .modifier(FirmwareHover(firmware: state.firmware))
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 4)
-            }
-            Text(linkText)
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .padding(.horizontal, 14)
-                .padding(.top, 6)
-            if let group = model.selectedGroup {
-                CheckRow(
-                    title: "Open Automatically When Connected",
-                    symbol: "bolt.horizontal.circle",
-                    checked: model.isRemembered(group),
-                    busy: false,
-                    disabled: false
-                ) {
-                    model.setRemembered(group.id, !model.isRemembered(group))
-                }
-                .padding(.top, 4)
-            }
-            MenuRow("Disconnect") { model.close() }
-                .padding(.bottom, 4)
+        let routed = model.sharedAudio.routedAddresses.contains(output.address)
+        let title = "Play only on \(output.name)"
+        Button { model.selectOutput(output) } label: {
+            Image(systemName: routed ? "speaker.wave.2.fill" : "speaker")
+                .foregroundStyle(routed ? Color.accentColor : Color.secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.06))
-    }
-
-    /// The chosen mode at once; the reported one once confirmed.
-    private var shownNoise: NoiseMode? {
-        model.pendingNoise ?? model.state?.noise?.value.mode
-    }
-
-    private var linkText: String {
-        guard let state = model.state else { return "Opening…" }
-        let link: String
-        switch state.link {
-        case .opening: link = "Opening…"
-        case .open: link = "Connected"
-        case .closed: link = state.closedReason.map { "Closed: \($0)" } ?? "Closed"
-        }
-        let details = [state.driver].compactMap { $0 }
-        let origin = state.noise?.origin == .report ? ["noise mode reported by the device"] : []
-        return ([link] + details + origin).joined(separator: " · ")
+        .buttonStyle(.plain)
+        .help(title)
+        .accessibilityLabel(title)
+        .accessibilityValue(routed ? "Active" : "Inactive")
     }
 }
 
-/// A hover popover avoids the system tooltip's initial delay.
+private struct VolumeControl: View {
+    @ObservedObject var model: AppModel
+    let output: AudioOutput
+
+    var body: some View {
+        if let volume = model.sharedAudio.volumes[output.address] {
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.fill")
+                Slider(value: Binding(get: { volume }, set: { model.setVolume($0, on: output) }), in: 0...1)
+                    .accessibilityLabel("\(output.name) volume")
+                Text("\(Int((volume * 100).rounded()))%").monospacedDigit().frame(width: 36, alignment: .trailing)
+            }
+            .controlSize(.small)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.leading, 50)
+            .padding(.trailing, 17)
+            .padding(.bottom, 6)
+        }
+    }
+}
+
+private struct DeviceRow: View {
+    @ObservedObject var model: AppModel
+    let group: DeviceGroup
+    let output: AudioOutput?
+    @State private var hovering = false
+
+    var body: some View {
+        let entry = group.primary
+        let selected = group.contains(model.selected)
+        let openable = selected || entry.transport == .ble || entry.connected
+        HStack(spacing: 4) {
+            Button {
+                if selected {
+                    model.expanded.toggle()
+                } else {
+                    Task { await model.open(entry) }
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: entry.driver == "sony" && entry.name?.hasPrefix("WH-") == true ? "headphones" : "earbuds")
+                        .foregroundStyle(group.connected ? Color.white : Color.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(group.connected ? Color.accentColor : Color.secondary.opacity(0.14), in: Circle())
+                    Text(group.name ?? entry.id)
+                        .lineLimit(1)
+                        .modifier(FirmwareHover(firmware: selected ? model.state?.firmware : nil))
+                    Spacer(minLength: 0)
+                    if group.connected, let reading = model.reading(for: group) {
+                        BatteryBadge(reading: reading)
+                    }
+                    if selected && model.state?.link == .opening {
+                        ProgressView().controlSize(.mini)
+                    } else if openable {
+                        Image(systemName: selected && model.expanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 12)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!openable)
+            .help(openable ? "Show or hide device controls" : "Not connected")
+            if let output { OutputButton(model: model, output: output) }
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 10)
+        .padding(.vertical, 5)
+        .background(hovering && openable ? Color.primary.opacity(0.06) : Color.clear)
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct BatteryBadge: View {
+    let reading: BatteryReading
+    private var color: Color {
+        if reading.charging { return .green }
+        if reading.percent < 10 { return .red }
+        return reading.percent < 20 ? .yellow : .secondary
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("\(reading.percent)%").monospacedDigit()
+            Image(systemName: reading.symbol).foregroundStyle(color)
+        }
+        .font(.caption)
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Battery \(reading.percent)%\(reading.charging ? ", charging" : "")")
+    }
+}
+
+private struct DeviceDetails: View {
+    @ObservedObject var model: AppModel
+    @State private var information = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if model.offersNoise {
+                HStack {
+                    Text("Noise Control").font(.caption.weight(.semibold))
+                    if model.settingNoise { ProgressView().controlSize(.mini) }
+                }
+                Picker("Noise Control", selection: Binding(
+                    get: { model.pendingNoise ?? model.state?.noise?.value.mode },
+                    set: { choice in
+                        guard let choice, choice != model.state?.noise?.value.mode else { return }
+                        Task { await model.setNoise(choice) }
+                    }
+                )) {
+                    Text("Cancellation").tag(NoiseMode.on as NoiseMode?)
+                    Text("Transparency").tag(NoiseMode.transparency as NoiseMode?)
+                    Text("Off").tag(NoiseMode.off as NoiseMode?)
+                }
+                .labelsHidden()
+                .frame(maxWidth: .infinity)
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .disabled(model.settingNoise || model.state?.noise == nil)
+                if let noise = model.state?.noise, noise.value.mode == nil {
+                    Text(noise.value.description).font(.caption)
+                }
+            }
+            if let parts = model.state?.battery?.value.parts, parts.count > 1 {
+                HStack(spacing: 9) {
+                    ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                        if let reading = BatteryReading(part: part) {
+                            HStack(spacing: 3) {
+                                Text(part.name?.capitalized ?? "Battery").font(.caption).foregroundStyle(.secondary)
+                                BatteryBadge(reading: reading)
+                            }
+                        }
+                    }
+                }
+            }
+            DisclosureGroup("Device Information", isExpanded: $information) {
+                VStack(alignment: .leading, spacing: 6) {
+                    if let state = model.state {
+                        LabeledContent("Model", value: state.model ?? model.selectedGroup?.name ?? "Unknown")
+                        if let firmware = state.firmware { LabeledContent("Firmware", value: firmware) }
+                        if let driver = state.driver { LabeledContent("Driver", value: driver) }
+                        if let reason = state.closedReason { Text(reason) }
+                    }
+                    if let group = model.selectedGroup {
+                        Toggle("Open automatically when connected", isOn: Binding(
+                            get: { model.isRemembered(group) },
+                            set: { model.setRemembered(group.id, $0) }
+                        ))
+                    }
+                    Button("Close Controls") { model.close() }
+                }
+                .padding(.top, 6)
+            }
+            .font(.caption)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
+        .padding(.horizontal, 8)
+        .padding(.bottom, 4)
+    }
+}
+
 private struct FirmwareHover: ViewModifier {
     let firmware: String?
     @State private var hovering = false
@@ -290,50 +360,6 @@ private struct FirmwareHover: ViewModifier {
             }
     }
 }
-
-struct NoiseChoice {
-    let mode: NoiseMode
-    let title: String
-    let symbol: String
-
-    static let all = [
-        NoiseChoice(mode: .on, title: "Noise Cancellation", symbol: "person.crop.circle"),
-        NoiseChoice(mode: .transparency, title: "Transparency", symbol: "person.wave.2"),
-        NoiseChoice(mode: .off, title: "Off", symbol: "circle.slash"),
-    ]
-}
-
-struct BatteryGauge: View {
-    let part: BatteryPart
-
-    var body: some View {
-        VStack(spacing: 2) {
-            HStack(spacing: 2) {
-                Text(level).font(.callout.monospacedDigit())
-                    .foregroundStyle(part.known ? .primary : .secondary)
-                if part.charging == true {
-                    Image(systemName: "bolt.fill").font(.caption2).foregroundStyle(.green)
-                }
-            }
-            Text(caption).font(.caption2).foregroundStyle(.secondary)
-        }
-        .help(part.known ? "" : "Known only while a bud is in the case")
-    }
-
-    private var level: String {
-        if part.known { return "\(part.percent)%" }
-        if let earlier = part.lastKnownPercent { return "\(earlier)%" }
-        return "–"
-    }
-
-    private var caption: String {
-        let name = part.name?.capitalized ?? "Battery"
-        if part.known { return name }
-        return part.lastKnownPercent == nil ? "\(name), unknown" : "\(name), earlier"
-    }
-}
-
-// MARK: - Menu building blocks
 
 struct SectionTitle: View {
     let title: String
@@ -388,48 +414,6 @@ struct MenuRow: View {
                 .padding(.horizontal, 5)
         )
         .foregroundStyle(hovering && enabled ? Color.white : Color.primary)
-        .onHover { hovering = $0 }
-    }
-}
-
-/// A selectable row with a checkmark column and an icon, like "Listening Mode".
-struct CheckRow: View {
-    let title: String
-    let symbol: String
-    let checked: Bool
-    let busy: Bool
-    let disabled: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                ZStack {
-                    if busy {
-                        ProgressView().controlSize(.mini)
-                    } else if checked {
-                        Image(systemName: "checkmark").font(.callout.weight(.semibold))
-                    }
-                }
-                .frame(width: 16)
-                Image(systemName: symbol)
-                    .frame(width: 20)
-                    .foregroundStyle(.secondary)
-                Text(title)
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(hovering && !disabled ? Color.primary.opacity(0.1) : Color.clear)
-                .padding(.horizontal, 5)
-        )
         .onHover { hovering = $0 }
     }
 }
