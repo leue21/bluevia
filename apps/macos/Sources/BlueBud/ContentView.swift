@@ -1,4 +1,4 @@
-import BlueviaFFI
+import enum BlueviaFFI.NoiseMode
 import SwiftUI
 
 struct ContentView: View {
