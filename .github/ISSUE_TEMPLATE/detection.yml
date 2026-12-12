@@ -1,0 +1,56 @@
+name: "Report incorrect detection"
+description: "Report duplicate, missing, misidentified or incorrectly grouped devices."
+labels: ["device-support", "bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue will be public. Use the product model, not your Bluetooth nickname.
+        Remove addresses, serial numbers, device IDs, hostnames and account details.
+        Do not attach packet captures, screenshots of device lists or raw logs.
+  - type: input
+    id: model
+    attributes:
+      label: "Manufacturer and model"
+      description: "Use the model printed on the product or box."
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: "Firmware version"
+      description: "Enter unknown if unavailable."
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: "Operating system and version"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Bluevia or BlueBud version"
+      description: "A release tag or commit is fine. Enter unknown if unavailable."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Expected device and driver"
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: "What appeared instead?"
+      description: "Describe the rows and connection states. Do not paste raw discovery output."
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: "Reviewed diagnostics"
+      description: "Optional. Paste the JSON from BlueBud or bluevia diagnose after reviewing it. No logs are required."
+      render: json

@@ -11,3 +11,5 @@
 
 # Python distribution tooling.
 __pycache__/
+
+/bluevia-report.json

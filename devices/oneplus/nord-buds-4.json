@@ -1,0 +1,22 @@
+{
+  "manufacturer": "OnePlus",
+  "model": "Nord Buds 4",
+  "tests": [
+    {
+      "platform": "macos",
+      "transport": "ble",
+      "firmware": null,
+      "driver": "opo",
+      "status": "hardware-tested",
+      "features": {
+        "battery": "works",
+        "charging": "works",
+        "noise_cancellation": "works",
+        "transparency": "works",
+        "volume": "not_tested",
+        "shared_audio": "not_tested"
+      },
+      "evidence": "docs/protocols.md"
+    }
+  ]
+}

@@ -1,0 +1,200 @@
+{
+  "enco air4": {
+    "manufacturer": "OPPO",
+    "model": "Enco Air4",
+    "tests": [
+      {
+        "driver": "opo",
+        "evidence": "README.md",
+        "features": {
+          "battery": "works",
+          "charging": "not_tested",
+          "noise_cancellation": "works",
+          "shared_audio": "works",
+          "transparency": "works",
+          "volume": "works"
+        },
+        "firmware": null,
+        "platform": "macos",
+        "status": "hardware-tested",
+        "transport": "classic"
+      }
+    ]
+  },
+  "life q30": {
+    "manufacturer": "Soundcore",
+    "model": "Life Q30",
+    "tests": [
+      {
+        "driver": "headset",
+        "evidence": "CHANGELOG.md",
+        "features": {
+          "battery": "works",
+          "charging": "not_tested",
+          "noise_cancellation": "not_tested",
+          "shared_audio": "not_tested",
+          "transparency": "not_tested",
+          "volume": "not_tested"
+        },
+        "firmware": null,
+        "platform": "macos",
+        "status": "hardware-tested",
+        "transport": "classic"
+      }
+    ]
+  },
+  "nord buds 4": {
+    "manufacturer": "OnePlus",
+    "model": "Nord Buds 4",
+    "tests": [
+      {
+        "driver": "opo",
+        "evidence": "docs/protocols.md",
+        "features": {
+          "battery": "works",
+          "charging": "works",
+          "noise_cancellation": "works",
+          "shared_audio": "not_tested",
+          "transparency": "works",
+          "volume": "not_tested"
+        },
+        "firmware": null,
+        "platform": "macos",
+        "status": "hardware-tested",
+        "transport": "ble"
+      }
+    ]
+  },
+  "oneplus nord buds 4": {
+    "manufacturer": "OnePlus",
+    "model": "Nord Buds 4",
+    "tests": [
+      {
+        "driver": "opo",
+        "evidence": "docs/protocols.md",
+        "features": {
+          "battery": "works",
+          "charging": "works",
+          "noise_cancellation": "works",
+          "shared_audio": "not_tested",
+          "transparency": "works",
+          "volume": "not_tested"
+        },
+        "firmware": null,
+        "platform": "macos",
+        "status": "hardware-tested",
+        "transport": "ble"
+      }
+    ]
+  },
+  "oppo enco air4": {
+    "manufacturer": "OPPO",
+    "model": "Enco Air4",
+    "tests": [
+      {
+        "driver": "opo",
+        "evidence": "README.md",
+        "features": {
+          "battery": "works",
+          "charging": "not_tested",
+          "noise_cancellation": "works",
+          "shared_audio": "works",
+          "transparency": "works",
+          "volume": "works"
+        },
+        "firmware": null,
+        "platform": "macos",
+        "status": "hardware-tested",
+        "transport": "classic"
+      }
+    ]
+  },
+  "sony wh-1000xm5": {
+    "manufacturer": "Sony",
+    "model": "WH-1000XM5",
+    "tests": [
+      {
+        "driver": "sony",
+        "evidence": "https://github.com/leue21/bluevia/issues/1",
+        "features": {
+          "battery": "works",
+          "charging": "not_tested",
+          "noise_cancellation": "works",
+          "shared_audio": "not_tested",
+          "transparency": "works",
+          "volume": "not_tested"
+        },
+        "firmware": "2.5.1",
+        "platform": "macos",
+        "status": "hardware-tested",
+        "transport": "classic"
+      }
+    ]
+  },
+  "soundcore life q30": {
+    "manufacturer": "Soundcore",
+    "model": "Life Q30",
+    "tests": [
+      {
+        "driver": "headset",
+        "evidence": "CHANGELOG.md",
+        "features": {
+          "battery": "works",
+          "charging": "not_tested",
+          "noise_cancellation": "not_tested",
+          "shared_audio": "not_tested",
+          "transparency": "not_tested",
+          "volume": "not_tested"
+        },
+        "firmware": null,
+        "platform": "macos",
+        "status": "hardware-tested",
+        "transport": "classic"
+      }
+    ]
+  },
+  "wh-1000xm5": {
+    "manufacturer": "Sony",
+    "model": "WH-1000XM5",
+    "tests": [
+      {
+        "driver": "sony",
+        "evidence": "https://github.com/leue21/bluevia/issues/1",
+        "features": {
+          "battery": "works",
+          "charging": "not_tested",
+          "noise_cancellation": "works",
+          "shared_audio": "not_tested",
+          "transparency": "works",
+          "volume": "not_tested"
+        },
+        "firmware": "2.5.1",
+        "platform": "macos",
+        "status": "hardware-tested",
+        "transport": "classic"
+      }
+    ]
+  },
+  "x08": {
+    "manufacturer": null,
+    "model": "X08",
+    "tests": [
+      {
+        "driver": "headset",
+        "evidence": "CHANGELOG.md",
+        "features": {
+          "battery": "works",
+          "charging": "not_tested",
+          "noise_cancellation": "not_tested",
+          "shared_audio": "works",
+          "transparency": "not_tested",
+          "volume": "works"
+        },
+        "firmware": null,
+        "platform": "macos",
+        "status": "hardware-tested",
+        "transport": "classic"
+      }
+    ]
+  }
+}

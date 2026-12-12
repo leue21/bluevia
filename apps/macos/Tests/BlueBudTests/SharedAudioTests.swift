@@ -29,6 +29,15 @@ final class SharedAudioTests: XCTestCase {
         func destroy(_ id: UInt32) { destroyed.append(id) }
     }
 
+    func testOnlyBluetoothAddressesAreEligibleForCachedBatteryLookups() {
+        for uid in ["AA-BB-CC-00-01-02:output", "AA:BB:CC:00:01:02"] {
+            XCTAssertEqual(AudioOutput(id: 1, uid: uid, name: "Pair").bluetoothAddress, "aa-bb-cc-00-01-02")
+        }
+        for uid in ["opaque:output", "AA-BB-CC-DD-EE-GG:output", "00-01-02-03-04-05:input"] {
+            XCTAssertNil(AudioOutput(id: 1, uid: uid, name: "Pair").bluetoothAddress)
+        }
+    }
+
     func testRoutesFollowDefaultAndExistingMultiOutputByAddress() throws {
         let router = Router()
         router.outputs = [

@@ -1,0 +1,22 @@
+{
+  "manufacturer": "Soundcore",
+  "model": "Life Q30",
+  "tests": [
+    {
+      "platform": "macos",
+      "transport": "classic",
+      "firmware": null,
+      "driver": "headset",
+      "status": "hardware-tested",
+      "features": {
+        "battery": "works",
+        "charging": "not_tested",
+        "noise_cancellation": "not_tested",
+        "transparency": "not_tested",
+        "volume": "not_tested",
+        "shared_audio": "not_tested"
+      },
+      "evidence": "CHANGELOG.md"
+    }
+  ]
+}

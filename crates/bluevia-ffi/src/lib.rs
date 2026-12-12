@@ -91,7 +91,7 @@ type Result<T> = std::result::Result<T, BlueviaError>;
 pub enum Transport {
     /// Bluetooth Low Energy (GATT).
     Ble,
-    /// Classic Bluetooth (RFCOMM), a paired device.
+    /// A paired Classic Bluetooth device, with vendor controls or cached battery readings.
     Classic,
 }
 
@@ -282,7 +282,7 @@ pub struct State {
     pub link: LinkState,
     /// Why the link closed, when it closed with an error.
     pub closed_reason: Option<String>,
-    /// The driver serving the device (`opo`, `sony`, `x08`, `battery_service`), once chosen.
+    /// The driver serving the device (`opo`, `sony`, `headset`, `battery_service`), once chosen.
     pub driver: Option<String>,
     pub features: Vec<FeatureKind>,
     pub model: Option<String>,
@@ -421,7 +421,7 @@ impl Bluevia {
         Ok(entries(listing))
     }
 
-    /// Single cached macOS battery level for a connected Classic endpoint.
+    /// Lowest known earbud level or the single macOS headset level, excluding the case.
     /// Does not open a control session or issue a headset command.
     pub async fn cached_headset_battery(&self, address: String) -> Result<Option<u8>> {
         let Some(adapter) = self.classic() else {
@@ -613,6 +613,26 @@ pub struct DeviceGroupInfo {
 #[uniffi::export]
 pub fn device_endpoint_key(transport: Transport, id: String) -> String {
     bluevia_device::identity::endpoint_key(transport.into(), &id)
+}
+
+/// Builds a local compatibility snapshot using the CLI's privacy allowlist.
+#[uniffi::export]
+pub fn diagnostic_report(
+    entry: DeviceEntry,
+    mock: bool,
+    battery_reading: Option<bool>,
+    volume_control: Option<bool>,
+) -> String {
+    use bluevia_device::diagnostics::{Diagnostic, Report, ReportSource};
+    let mut device = Diagnostic::new(&entry.into(), &[]);
+    device.battery_reading = battery_reading;
+    device.volume_control = volume_control;
+    let source = if mock {
+        ReportSource::Mock
+    } else {
+        ReportSource::Native
+    };
+    Report::new(source, vec![device]).json()
 }
 
 #[uniffi::export]

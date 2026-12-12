@@ -24,6 +24,11 @@ leaves the external Multi-Output Device intact. Quitting or losing a headset
 ends BlueBud’s temporary session and attempts to restore the previous output.
 Manual output changes take precedence.
 
+Generic Classic headsets appear under **My Devices** when macOS has cached
+their audio services. Connect them in macOS to see available battery data.
+The generic driver can display separate left, right and case levels when macOS
+supplies them. ANC controls require a compatible manufacturer driver.
+
 A row shows the lowest known earphone level or the macOS cached headset level.
 Expand for individual readings when available. Unknown case levels are hidden.
 Battery icons turn yellow below 20% and red below 10%. Charging shows a bolt.
@@ -98,3 +103,14 @@ without accessing Bluetooth hardware.
 `Resources/AppIcon.png`. The menu bar uses the native earbuds symbol with monospaced
 battery digits. The symbol dims when no devices are connected. Checked on hardware with OnePlus Nord
 Buds 4; CI builds the app and runs its Swift tests on macOS.
+
+## Report device compatibility
+
+Use **Report Compatibility…** in Device Information or the device context menu.
+Review any matching catalog results, mark only the features you tried and
+choose **Preview Report**. **Export JSON…** saves the reviewed file locally.
+**Open GitHub Form** sends no report data. Add the public model and firmware
+yourself and paste the reviewed results if desired.
+
+The menu also links to **Device Compatibility…** and **Request Device Support…**
+for devices that never appear. See the [contributor guide](../../CONTRIBUTING.md).

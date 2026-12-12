@@ -1,0 +1,22 @@
+{
+  "manufacturer": "Sony",
+  "model": "WH-1000XM5",
+  "tests": [
+    {
+      "platform": "macos",
+      "transport": "classic",
+      "firmware": "2.5.1",
+      "driver": "sony",
+      "status": "hardware-tested",
+      "features": {
+        "battery": "works",
+        "charging": "not_tested",
+        "noise_cancellation": "works",
+        "transparency": "works",
+        "volume": "not_tested",
+        "shared_audio": "not_tested"
+      },
+      "evidence": "https://github.com/leue21/bluevia/issues/1"
+    }
+  ]
+}

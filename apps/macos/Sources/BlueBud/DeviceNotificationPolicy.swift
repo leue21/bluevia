@@ -25,7 +25,7 @@ struct DeviceNotificationPolicy {
         announced.formIntersection(current)
         return groups.compactMap { group in
             guard group.connected, !previous.contains(group.id),
-                  group.entries.contains(where: { $0.driver == "sony" || $0.driver == "opo" }),
+                  group.entries.contains(where: { $0.transport == .classic && $0.connected && $0.supported }),
                   announced.insert(group.id).inserted else { return nil }
             return Self.snapshot(group: group, state: nil, reason: .connected)
         }

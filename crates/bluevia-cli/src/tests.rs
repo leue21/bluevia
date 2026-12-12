@@ -2960,3 +2960,71 @@ async fn logical_devices_list_and_render_endpoint_ids_without_connecting() {
         assert!(parse_args(&args).is_err());
     }
 }
+
+#[tokio::test]
+async fn diagnosis_is_sanitized_and_does_not_replace_existing_reports() {
+    let directory = std::env::temp_dir().join(format!("bluevia-diagnostic-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    let file = directory.join("report.json");
+    let args = [
+        "--mock",
+        "diagnose",
+        "mock:battery",
+        "--duration",
+        "1s",
+        "--inspect",
+        "--export",
+        file.to_str().unwrap(),
+    ];
+    let options = run_options(&args);
+    let outcome = execute(options.command, &options.source).await.unwrap();
+    let exported = std::fs::read_to_string(&file).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&exported).unwrap();
+    assert_eq!(doc["source"], "mock");
+    assert_eq!(doc["devices"][0]["gatt"]["readable_battery_level"], true);
+    assert_eq!(doc["devices"][0]["gatt"]["characteristic_count"], 2);
+    for private in [
+        "mock:battery",
+        "Bluevia demo sensor",
+        "rssi",
+        "manufacturer_data",
+        "b1e0a000",
+    ] {
+        assert!(!exported.contains(private));
+    }
+    let mut out = Vec::new();
+    render::outcome(&mut out, &mut Vec::new(), Format::Json, "mock", &outcome).unwrap();
+    assert_eq!(out, exported.as_bytes());
+    std::fs::write(&file, "preserve").unwrap();
+    let options = run_options(&args);
+    assert!(execute(options.command, &options.source).await.is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "preserve");
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+}
+
+#[tokio::test]
+async fn diagnosis_requires_explicit_inspection_and_omits_unmatched_ids() {
+    let options = run_options(&["--mock", "diagnose", "--duration", "1ms"]);
+    let Outcome::Diagnose(report) = execute(options.command, &options.source).await.unwrap() else {
+        panic!("expected diagnostics")
+    };
+    assert!(report.devices[0].gatt.is_none());
+    assert_eq!(report.devices[0].services, ["battery_service"]);
+    let options = run_options(&["--mock", "diagnose", "private-id", "--duration", "1ms"]);
+    let Err(failure) = execute(options.command, &options.source).await else {
+        panic!("expected not found")
+    };
+    assert_eq!(failure.error.kind, ErrorKind::NotFound);
+    assert!(!failure.error.to_string().contains("private-id"));
+    for args in [
+        vec!["diagnose", "--inspect"],
+        vec!["diagnose", "--export"],
+        vec!["diagnose", "--export", "a", "--export", "b"],
+        vec!["diagnose", "--format", "ndjson"],
+        vec!["devices", "--export", "a"],
+        vec!["diagnose", "a", "b"],
+    ] {
+        assert!(parse_args(&args).is_err());
+    }
+}

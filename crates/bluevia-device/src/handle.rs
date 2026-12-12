@@ -236,8 +236,8 @@ async fn drive_gatt(
     ))
 }
 
-/// A handle for a paired Classic device: opens the first RFCOMM service a registered
-/// driver speaks and keeps its session open. `limit` bounds each operation and reply.
+/// A paired Classic device uses a vendor RFCOMM session or cached OS readings.
+/// `limit` bounds each operation and reply.
 pub fn open_classic(
     adapter: Arc<dyn ClassicAdapter>,
     address: String,
@@ -252,20 +252,17 @@ pub fn open_classic(
             limit,
             allow_writes: true,
         };
-        let opened = match crate::drivers::x08::matches_address(&*adapter, &address, &cx).await {
-            Ok(true) => {
+        let (driver, mut link) = match classic::open(&*adapter, &address, None, &cx).await {
+            Ok(classic::Opened::Headset) => {
                 let result =
-                    crate::drivers::x08::serve(&*adapter, &address, &cx, &mut jobs, &shared).await;
+                    crate::drivers::headset::serve(&*adapter, &address, &cx, &mut jobs, &shared)
+                        .await;
                 jobs.close();
                 finish(&shared, result, Ok(()));
                 refuse_all(&mut jobs, closed).await;
                 return;
             }
-            Ok(false) => classic::open(&*adapter, &address, None, &cx).await,
-            Err(error) => Err(error),
-        };
-        let (driver, mut link) = match opened {
-            Ok(opened) => opened,
+            Ok(classic::Opened::Rfcomm(driver, link)) => (driver, link),
             Err(error) => {
                 jobs.close();
                 finish(&shared, Err(error), Ok(()));

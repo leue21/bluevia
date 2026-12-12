@@ -1,0 +1,22 @@
+{
+  "manufacturer": "OPPO",
+  "model": "Enco Air4",
+  "tests": [
+    {
+      "platform": "macos",
+      "transport": "classic",
+      "firmware": null,
+      "driver": "opo",
+      "status": "hardware-tested",
+      "features": {
+        "battery": "works",
+        "charging": "not_tested",
+        "noise_cancellation": "works",
+        "transparency": "works",
+        "volume": "works",
+        "shared_audio": "works"
+      },
+      "evidence": "README.md"
+    }
+  ]
+}

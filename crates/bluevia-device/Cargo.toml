@@ -8,6 +8,7 @@ license.workspace = true
 
 [dependencies]
 serde.workspace = true
+serde_json.workspace = true
 bluevia-core.workspace = true
 bluevia-opo.workspace = true
 bluevia-sony.workspace = true

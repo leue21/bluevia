@@ -8,7 +8,18 @@ struct AudioOutput: Equatable {
     let name: String
 
     var address: String {
-        uid.lowercased().replacingOccurrences(of: ":output", with: "")
+        let value = uid.lowercased()
+        return (value.hasSuffix(":output") ? String(value.dropLast(7)) : value)
+            .replacingOccurrences(of: ":", with: "-")
+    }
+
+    /// Some audio output UIDs are opaque. Only pass actual addresses to IOBluetooth.
+    var bluetoothAddress: String? {
+        let fields = address.split(separator: "-", omittingEmptySubsequences: false)
+        guard fields.count == 6, fields.allSatisfy({ $0.count == 2 && $0.allSatisfy(\.isHexDigit) }) else {
+            return nil
+        }
+        return address
     }
 }
 

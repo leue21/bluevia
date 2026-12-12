@@ -1,0 +1,57 @@
+name: "Report a regression"
+description: "Report functionality that stopped working after an update."
+labels: ["bug", "device-support"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue will be public. Use the product model, not your Bluetooth nickname.
+        Remove addresses, serial numbers, device IDs, hostnames and account details.
+        Do not attach packet captures, screenshots of device lists or raw logs.
+  - type: input
+    id: model
+    attributes:
+      label: "Manufacturer and model"
+      description: "Use the model printed on the product or box."
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: "Firmware version"
+      description: "Enter unknown if unavailable."
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: "Operating system and version"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: "Bluevia or BlueBud version"
+      description: "A release tag or commit is fine. Enter unknown if unavailable."
+    validations:
+      required: true
+  - type: input
+    id: last-good
+    attributes:
+      label: "Last working version"
+      description: "Use a release or commit, or enter unknown."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "Steps to reproduce"
+      description: "Include expected and actual behavior and any firmware changes."
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: "Reviewed diagnostics"
+      description: "Optional. Paste the JSON from BlueBud or bluevia diagnose after reviewing it. No logs are required."
+      render: json

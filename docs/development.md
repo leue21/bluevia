@@ -102,8 +102,8 @@ does not remove the published release; rerun the failed job after fixing access.
 Generate a formula locally with:
 
 ```sh
-python3 scripts/homebrew-formula.py 0.3.0 /path/to/SHA256SUMS > bluevia.rb
-python3 scripts/homebrew-formula.py 0.3.0 /path/to/SHA256SUMS --cask > bluebud.rb
+python3 scripts/homebrew-formula.py 0.4.0 /path/to/SHA256SUMS > bluevia.rb
+python3 scripts/homebrew-formula.py 0.4.0 /path/to/SHA256SUMS --cask > bluebud.rb
 ```
 
 ## Continuous integration

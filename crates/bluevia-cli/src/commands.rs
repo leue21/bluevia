@@ -3,11 +3,14 @@
 use crate::args::{Command, Session, Source, Target, format_duration};
 use crate::render::short_uuid;
 use bluevia_core::*;
+use bluevia_device::diagnostics::{Diagnostic, Report, ReportSource};
 use serde::Serialize;
+use std::io::Write;
 use std::{future::Future, time::Duration};
 use tokio::time::timeout;
 
 pub enum Outcome {
+    Diagnose(Report),
     Devices {
         groups: Vec<bluevia_device::identity::DeviceGroup>,
     },
@@ -101,7 +104,9 @@ pub fn is_classic_target(source: &Source, id: &DeviceId) -> bool {
 /// The backend `command` uses with `source`.
 pub fn backend_for(command: &Command, source: &Source) -> &'static str {
     match command {
-        Command::Devices { .. } if matches!(source, Source::Native) => "native",
+        Command::Devices { .. } | Command::Diagnose { .. } if matches!(source, Source::Native) => {
+            "native"
+        }
         Command::Battery { id, .. } | Command::Anc { id, .. } | Command::Monitor { id, .. }
             if is_classic_target(source, id) =>
         {
@@ -114,7 +119,9 @@ pub fn backend_for(command: &Command, source: &Source) -> &'static str {
 impl Outcome {
     pub fn complete(&self) -> bool {
         match self {
-            Self::Scan { .. } | Self::Paired { .. } | Self::Devices { .. } => true,
+            Self::Diagnose(_) | Self::Scan { .. } | Self::Paired { .. } | Self::Devices { .. } => {
+                true
+            }
             Self::Inspect { report, .. } => report.complete(),
             Self::Read { cleanup_error, .. }
             | Self::Write { cleanup_error, .. }
@@ -152,7 +159,10 @@ pub fn backend_name(source: &Source) -> &'static str {
 /// Runs every command except `watch`, which streams; see [`crate::watch`].
 pub async fn execute(command: Command, source: &Source) -> std::result::Result<Outcome, Failure> {
     match command {
-        Command::Devices { duration, timeout } => {
+        Command::Devices { duration, timeout }
+        | Command::Diagnose {
+            duration, timeout, ..
+        } => {
             let adapter = open_adapter(source, timeout).await?;
             let timer = crate::timer::TokioTimer::new();
             #[cfg(all(feature = "native", target_os = "macos"))]
@@ -170,6 +180,70 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
                 timeout,
             )
             .await?;
+            if let Command::Diagnose {
+                id,
+                export,
+                inspect,
+                ..
+            } = command
+            {
+                let mut report = diagnose(&listing, classic, id.as_ref(), source, timeout).await?;
+                if inspect {
+                    let ([device], Some(id)) = (report.devices.as_mut_slice(), id.as_ref()) else {
+                        return Err(
+                            Error::new(ErrorKind::InvalidInput, "select one BLE endpoint").into(),
+                        );
+                    };
+                    if device.transport != bluevia_device::identity::Transport::Ble {
+                        return Err(Error::new(
+                            ErrorKind::Unsupported,
+                            "--inspect requires a BLE endpoint",
+                        )
+                        .into());
+                    }
+                    let mut connected = connect(
+                        source,
+                        id,
+                        Session {
+                            discovery_timeout: duration,
+                            timeout,
+                        },
+                    )
+                    .await?;
+                    let mut inventory = InspectionReport::default();
+                    let result = describe(
+                        connected.connection.as_ref(),
+                        false,
+                        timeout,
+                        &mut inventory,
+                    )
+                    .await;
+                    let cleanup = connected.disconnect(timeout).await;
+                    if let Err(error) = result {
+                        return Err(Failure {
+                            error,
+                            cleanup_error: cleanup.err(),
+                        });
+                    }
+                    cleanup?;
+                    device.gatt = Some(gatt_summary(&inventory));
+                }
+                if let Some(path) = export {
+                    if report.devices.len() != 1 {
+                        return Err(Error::new(
+                            ErrorKind::InvalidInput,
+                            "select one endpoint ID from bluevia devices to export",
+                        )
+                        .into());
+                    }
+                    let write = std::fs::File::create_new(path)
+                        .and_then(|mut file| writeln!(file, "{}", report.json()));
+                    write.map_err(|error| {
+                        Error::new(ErrorKind::Backend, format!("cannot create report: {error}"))
+                    })?;
+                }
+                return Ok(Outcome::Diagnose(report));
+            }
             Ok(Outcome::Devices {
                 groups: bluevia_device::identity::group(&listing.endpoints(), &[]),
             })
@@ -324,6 +398,86 @@ pub async fn execute(command: Command, source: &Source) -> std::result::Result<O
             )
         }
     }
+}
+
+fn gatt_summary(inventory: &InspectionReport) -> bluevia_device::diagnostics::GattSummary {
+    use bluevia_device::drivers::battery_service;
+    let mut summary = bluevia_device::diagnostics::GattSummary {
+        service_count: inventory.services.len(),
+        ..Default::default()
+    };
+    for service in &inventory.services {
+        summary.characteristic_count += service.characteristics.len();
+        for characteristic in &service.characteristics {
+            if service.uuid == battery_service::SERVICE
+                && characteristic.uuid == battery_service::LEVEL
+            {
+                summary.readable_battery_level |= characteristic.properties.read;
+            }
+            if service.uuid == Uuid::from_u128(bluevia_opo::SERVICE) {
+                summary.opo_command |= characteristic.uuid == Uuid::from_u128(bluevia_opo::COMMAND);
+                summary.opo_response |=
+                    characteristic.uuid == Uuid::from_u128(bluevia_opo::RESPONSE);
+            }
+        }
+    }
+    summary
+}
+
+async fn diagnose(
+    listing: &bluevia_device::discovery::Listing,
+    classic: Option<&dyn bluevia_core::classic::ClassicAdapter>,
+    id: Option<&DeviceId>,
+    source: &Source,
+    limit: Duration,
+) -> Result<Report> {
+    use bluevia_device::identity::Transport;
+    let mut devices = Vec::new();
+    for endpoint in listing.endpoints() {
+        let include = match id {
+            Some(id) if endpoint.transport == Transport::Classic => {
+                endpoint.id.eq_ignore_ascii_case(&id.0.replace(':', "-"))
+            }
+            Some(id) => endpoint.id == id.0,
+            None => endpoint.connected || matches!(source, Source::Mock),
+        };
+        if !include {
+            continue;
+        }
+        let services = listing
+            .ble
+            .iter()
+            .find(|ad| ad.id.0 == endpoint.id && endpoint.transport == Transport::Ble)
+            .map_or(&[][..], |ad| ad.services.as_slice());
+        let mut device = Diagnostic::new(&endpoint, services);
+        if let Some(adapter) = classic
+            && endpoint.transport == Transport::Classic
+            && endpoint.connected
+            && endpoint.driver.is_some()
+        {
+            device.battery_reading = bounded(
+                limit,
+                "cached battery",
+                adapter.headset_battery(&endpoint.id),
+            )
+            .await
+            .ok()
+            .map(|level| level.is_some());
+        }
+        devices.push(device);
+    }
+    if id.is_some() && devices.is_empty() {
+        return Err(Error::new(
+            ErrorKind::NotFound,
+            "endpoint not found. Check bluevia devices",
+        ));
+    }
+    let source = match source {
+        Source::Mock => ReportSource::Mock,
+        Source::Replay(_) => ReportSource::Replay,
+        Source::Native => ReportSource::Native,
+    };
+    Ok(Report::new(source, devices))
 }
 
 /// An established connection. Fields drop in order: connection, device, adapter.

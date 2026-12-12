@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.4.0
+
+### Generic Bluetooth headsets and community reports
+
+- Add a [compatibility table](docs/compatibility.md) generated from validated
+  device records and [GitHub forms](CONTRIBUTING.md) for hardware reports.
+- Preview and export local diagnostics with `bluevia diagnose` or record
+  feature results in BlueBud with **Report Compatibility…**.
+- Verified Soundcore Life Q30 detection, connection status and a 50% battery
+  reading on macOS over Bluetooth Classic with the generic headset driver.
+- Identify paired Classic audio devices on macOS by cached services. The
+  read-only `headset` driver replaces `x08` and reports single or per-earbud
+  and case levels when available. Sony and OPO drivers take precedence.
+- Include generic headsets in BlueBud connection alerts and show cached levels
+  for audio outputs with a Bluetooth address even without a control session.
+
 ## 0.3.0
 
 ### Shared Audio for macOS

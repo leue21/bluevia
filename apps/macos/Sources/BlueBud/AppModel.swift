@@ -27,7 +27,8 @@ struct DeviceGroup: Identifiable, Equatable {
     var entries: [DeviceEntry] { info.entries }
     var connected: Bool { info.connected }
     var connectedAddress: String? {
-        entries.first { $0.transport == .classic && $0.connected }?.id.lowercased()
+        entries.first { $0.transport == .classic && $0.connected }?.id
+            .lowercased().replacingOccurrences(of: ":", with: "-")
     }
 
     var primary: DeviceEntry {
@@ -76,6 +77,21 @@ final class AppModel: ObservableObject {
     private var batteryPollID = UUID()
 
     @Published private(set) var sharedAudio = SharedAudio()
+
+    func reportCompatibility(_ group: DeviceGroup) {
+        var entry = group.primary
+        if group.contains(selected), let selected,
+           let current = group.entries.first(where: { $0.id == selected.id && $0.transport == selected.transport }) {
+            entry = current
+            if let driver = state?.driver { entry.driver = driver }
+        }
+        let volume = sharedAudio.outputs.first { $0.address == group.connectedAddress }
+            .map { sharedAudio.volumes[$0.address] != nil }
+        let snapshot = diagnosticReport(
+            entry: entry, mock: isMock, batteryReading: reading(for: group) == nil ? nil : true,
+            volumeControl: volume)
+        Contribution.show(snapshot: snapshot, localName: group.name ?? "Unnamed device")
+    }
 
     private static let preferredOutputKey = "preferredOutputAddress"
     private var lowBatteryAlerts = LowBatteryAlerts()
@@ -174,10 +190,8 @@ final class AppModel: ObservableObject {
 
     /// The menu-bar title: the lowest battery level of the open device, if known.
     var batteryTitle: String? {
-        // Only levels the device reports as known (an empty-looking case is not).
-        guard let parts = state?.battery?.value.parts.filter(\.known), !parts.isEmpty else { return nil }
-        let lowest = parts.map(\.percent).min() ?? 0
-        return "\(lowest)%"
+        guard let group = selectedGroup, let level = reading(for: group) else { return nil }
+        return "\(level.percent)%"
     }
 
     var selectedGroup: DeviceGroup? {
@@ -217,7 +231,9 @@ final class AppModel: ObservableObject {
         let pollID = UUID()
         batteryPollID = pollID
         var levels: [String: UInt8] = [:]
-        for address in groups.compactMap(\.connectedAddress) {
+        let addresses = Set(groups.compactMap(\.connectedAddress))
+            .union(sharedAudio.outputs.compactMap(\.bluetoothAddress))
+        for address in addresses {
             // An unavailable cached reading must not interrupt discovery or control sessions.
             levels[address] = try? await bluevia.cachedHeadsetBattery(address: address)
             guard batteryPollID == pollID else { return }

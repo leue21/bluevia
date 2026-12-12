@@ -3,7 +3,7 @@
 //! Async callers talk to the worker through commands and replies.
 
 use crate::sync::{Answer, Inbox, Reply, reply};
-use bluevia_core::classic::{ClassicAdapter, ClassicDevice};
+use bluevia_core::classic::{ClassicAdapter, ClassicDevice, HeadsetLevels};
 use bluevia_core::link::ByteLink;
 use bluevia_core::{Error, ErrorKind, Operation, Result, Uuid};
 use objc2::rc::Retained;
@@ -114,7 +114,7 @@ impl SdpWaiter {
 
 enum Command {
     Paired(Reply<Result<Vec<ClassicDevice>>>),
-    HeadsetBattery(String, Reply<Result<Option<u8>>>),
+    HeadsetBattery(String, Reply<Result<HeadsetLevels>>),
     Cached {
         address: String,
         services: Vec<Uuid>,
@@ -296,20 +296,34 @@ fn device(address: &str) -> Result<Retained<IOBluetoothDevice>> {
     })
 }
 
-fn headset_battery(device: &IOBluetoothDevice) -> Result<Option<u8>> {
+fn headset_battery(device: &IOBluetoothDevice) -> Result<HeadsetLevels> {
     // SAFETY: a plain getter on a retained device on the IOBluetooth thread.
     if !unsafe { device.isConnected() } {
         return Err(Error::new(ErrorKind::Disconnected, "headset disconnected"));
     }
-    // This getter is undocumented. Check both presence and ABI on the running OS.
-    let selector = objc2::sel!(batteryPercentSingle);
-    if device.class().verify_sel::<(), u8>(selector).is_err() {
-        return Ok(None);
+    // These getters are undocumented. Check presence and ABI individually.
+    macro_rules! level {
+        ($getter:ident) => {{
+            if device
+                .class()
+                .verify_sel::<(), u8>(objc2::sel!($getter))
+                .is_ok()
+            {
+                // SAFETY: verified a no-argument unsigned byte getter on this class above.
+                let percent: u8 = unsafe { msg_send![device, $getter] };
+                // macOS also uses zero for an unset field.
+                (1..=100).contains(&percent).then_some(percent)
+            } else {
+                None
+            }
+        }};
     }
-    // SAFETY: verified a no-argument unsigned byte getter on this class above.
-    let percent: u8 = unsafe { msg_send![device, batteryPercentSingle] };
-    // An unset battery field also reads as zero.
-    Ok((1..=100).contains(&percent).then_some(percent))
+    Ok(HeadsetLevels {
+        single: level!(batteryPercentSingle).or_else(|| level!(batteryPercentCombined)),
+        left: level!(batteryPercentLeft),
+        right: level!(batteryPercentRight),
+        case: level!(batteryPercentCase),
+    })
 }
 
 fn sdp_uuid(service: Uuid) -> Result<Retained<IOBluetoothSDPUUID>> {
@@ -516,6 +530,10 @@ impl ClassicAdapter for IoBluetoothAdapter {
     }
 
     fn headset_battery<'a>(&'a self, address: &'a str) -> Operation<'a, Option<u8>> {
+        Box::pin(async move { Ok(self.headset_levels(address).await?.summary()) })
+    }
+
+    fn headset_levels<'a>(&'a self, address: &'a str) -> Operation<'a, HeadsetLevels> {
         let address = address.to_owned();
         Box::pin(ask(move |reply| Command::HeadsetBattery(address, reply)))
     }

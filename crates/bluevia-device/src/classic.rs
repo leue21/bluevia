@@ -1,11 +1,11 @@
-//! Features of paired Classic Bluetooth devices, over RFCOMM.
+//! Features of paired Classic Bluetooth devices, over RFCOMM or the OS battery cache.
 //!
 //! A [`ClassicDriver`] names the RFCOMM services its protocol runs on. The entry points
 //! look the services up on the device (SDP), open the first one found, run the request and
 //! close the channel. Nothing is sent before a service is found.
 
 use crate::Context;
-use crate::drivers::x08;
+use crate::drivers::headset;
 use crate::feature::{BatteryStatus, Feature, NoiseMode, NoiseStatus};
 use crate::time::bounded;
 use bluevia_core::classic::ClassicAdapter;
@@ -68,18 +68,14 @@ pub async fn battery(
     address: &str,
     cx: &Context<'_>,
 ) -> Finished<BatteryStatus> {
-    match x08::matches_address(adapter, address, cx).await {
-        Ok(true) => {
+    let (driver, mut link) = match open(adapter, address, Feature::Battery, cx).await {
+        Ok(Opened::Headset) => {
             return Finished {
-                result: x08::headset_battery(adapter, address, cx).await,
+                result: headset::headset_battery(adapter, address, cx).await,
                 cleanup: Ok(()),
             };
         }
-        Err(error) => return failed(error),
-        Ok(false) => {}
-    }
-    let (driver, mut link) = match open(adapter, address, Feature::Battery, cx).await {
-        Ok(opened) => opened,
+        Ok(Opened::Rfcomm(driver, link)) => (driver, link),
         Err(error) => return failed(error),
     };
     let result = driver.battery(link.as_mut(), cx).await;
@@ -93,15 +89,9 @@ pub async fn noise(
     requested: Option<NoiseMode>,
     cx: &Context<'_>,
 ) -> Finished<NoiseStatus> {
-    match x08::matches_address(adapter, address, cx).await {
-        Ok(true) => {
-            return failed(x08::unsupported());
-        }
-        Err(error) => return failed(error),
-        Ok(false) => {}
-    }
     let (driver, mut link) = match open(adapter, address, Feature::Noise, cx).await {
-        Ok(opened) => opened,
+        Ok(Opened::Headset) => return failed(headset::unsupported()),
+        Ok(Opened::Rfcomm(driver, link)) => (driver, link),
         Err(error) => return failed(error),
     };
     let result = driver.noise(link.as_mut(), requested, cx).await;
@@ -116,6 +106,49 @@ fn failed<T>(error: Error) -> Finished<T> {
     }
 }
 
+pub(crate) enum Opened {
+    Headset,
+    Rfcomm(&'static dyn ClassicDriver, Box<dyn ByteLink>),
+}
+
+/// Discovery and opening use the same service preference order. Query all
+/// cached UUIDs in one worker call, never treating a serial port as audio.
+pub(crate) async fn cached_services(
+    adapter: &dyn ClassicAdapter,
+    address: &str,
+    timer: &dyn crate::time::Timer,
+    limit: std::time::Duration,
+) -> Result<Vec<Uuid>> {
+    let services: Vec<_> = drivers()
+        .into_iter()
+        .flat_map(|d| d.services())
+        .chain(headset::services())
+        .collect();
+    bounded(
+        timer,
+        limit,
+        "read cached services",
+        adapter.cached_services(address, &services),
+    )
+    .await
+}
+
+pub(crate) fn cached_driver(cached: &[Uuid]) -> Option<&'static str> {
+    for driver in drivers() {
+        if driver
+            .services()
+            .iter()
+            .any(|service| cached.contains(service))
+        {
+            return Some(driver.name());
+        }
+    }
+    headset::services()
+        .iter()
+        .any(|service| cached.contains(service))
+        .then_some(headset::DRIVER)
+}
+
 /// Opens the first service of the first driver offering `feature` (any driver when `None`)
 /// that the device lists.
 pub(crate) async fn open(
@@ -123,7 +156,11 @@ pub(crate) async fn open(
     address: &str,
     feature: impl Into<Option<Feature>>,
     cx: &Context<'_>,
-) -> Result<(&'static dyn ClassicDriver, Box<dyn ByteLink>)> {
+) -> Result<Opened> {
+    let cached = cached_services(adapter, address, cx.timer, cx.limit).await?;
+    if cached_driver(&cached) == Some(headset::DRIVER) {
+        return Ok(Opened::Headset);
+    }
     let feature = feature.into();
     let mut looked_for = Vec::new();
     let candidates: Vec<_> = drivers()
@@ -136,14 +173,6 @@ pub(crate) async fn open(
                 .map(move |service| (driver, service))
         })
         .collect();
-    let services: Vec<_> = candidates.iter().map(|(_, service)| *service).collect();
-    let cached = bounded(
-        cx.timer,
-        cx.limit,
-        "read cached services",
-        adapter.cached_services(address, &services),
-    )
-    .await?;
     // Avoid querying unrelated services before a service the OS already knows exists.
     let ordered = candidates
         .iter()
@@ -172,7 +201,7 @@ pub(crate) async fn open(
                 adapter.open_rfcomm(address, service),
             )
             .await?;
-            return Ok((driver, link));
+            return Ok(Opened::Rfcomm(driver, link));
         }
         looked_for.push(format!("{} {service}", driver.name()));
     }
@@ -350,17 +379,48 @@ mod tests {
 
     const ADDRESS: &str = "00-00-5e-00-53-01";
 
-    struct X08(Mutex<VecDeque<Option<u8>>>);
+    #[test]
+    fn cached_audio_roles_use_the_fallback_only_without_a_vendor_service() {
+        let service = |short: u128| {
+            Uuid::from_u128((short << 96) | 0x0000_0000_0000_1000_8000_0080_5f9b_34fb)
+        };
+        for role in [0x110b, 0x111e, 0x1108, 0x1131] {
+            let audio = service(role);
+            assert_eq!(cached_driver(&[audio]), Some("headset"));
+            for vendor in drivers() {
+                for uuid in vendor.services() {
+                    assert_eq!(cached_driver(&[audio, uuid]), Some(vendor.name()));
+                }
+            }
+        }
+        // A phone, a keyboard and a serial port alone do not identify a headset.
+        for role in [0x110a, 0x111f, 0x1112, 0x1124, 0x1101] {
+            assert_eq!(cached_driver(&[service(role)]), None);
+        }
+        assert_eq!(cached_driver(&[]), None);
+    }
 
-    impl ClassicAdapter for X08 {
+    struct Headset(Mutex<VecDeque<Option<u8>>>);
+
+    impl ClassicAdapter for Headset {
         fn paired(&self) -> Operation<'_, Vec<ClassicDevice>> {
             Box::pin(async {
                 Ok(vec![ClassicDevice {
                     address: ADDRESS.into(),
-                    name: Some("X08".into()),
+                    name: Some("Any headphones".into()),
                     connected: true,
                 }])
             })
+        }
+
+        fn cached_services<'a>(
+            &'a self,
+            _: &'a str,
+            services: &'a [Uuid],
+        ) -> Operation<'a, Vec<Uuid>> {
+            let sink = Uuid::from_u128(0x0000110b_0000_1000_8000_00805f9b34fb);
+            assert!(services.contains(&sink));
+            Box::pin(async move { Ok(vec![sink]) })
         }
 
         fn headset_battery<'a>(&'a self, address: &'a str) -> Operation<'a, Option<u8>> {
@@ -375,24 +435,24 @@ mod tests {
         }
 
         fn rfcomm_channel<'a>(&'a self, _: &'a str, _: Uuid) -> Operation<'a, Option<u8>> {
-            panic!("X08 should not query SDP")
+            panic!("Headset should not query SDP")
         }
 
         fn open_rfcomm<'a>(&'a self, _: &'a str, _: Uuid) -> Operation<'a, Box<dyn ByteLink>> {
-            panic!("X08 should not open RFCOMM")
+            panic!("Headset should not open RFCOMM")
         }
     }
 
     #[test]
-    fn x08_uses_cached_battery_only() {
-        let adapter = X08(Mutex::new([Some(90), None].into()));
+    fn headset_uses_cached_battery_only() {
+        let adapter = Headset(Mutex::new([Some(90), None].into()));
         let timer = InstantTimer::default();
         let cx = cx(&timer);
         crate::testing::block_on(async {
             let entries = crate::discovery::classic_entries(&adapter, &timer, cx.limit)
                 .await
                 .unwrap();
-            assert_eq!(entries[0].driver, Some("x08"));
+            assert_eq!(entries[0].driver, Some("headset"));
             assert!(entries[0].device.connected);
             let status = battery(&adapter, ADDRESS, &cx).await.result.unwrap();
             assert_eq!(status.protocol, Protocol::HeadsetBattery);
@@ -409,8 +469,8 @@ mod tests {
     }
 
     #[test]
-    fn x08_refreshes_until_disconnect() {
-        let adapter = Arc::new(X08(Mutex::new([Some(90), Some(80)].into())));
+    fn headset_refreshes_until_disconnect() {
+        let adapter = Arc::new(Headset(Mutex::new([Some(90), Some(80)].into())));
         let (handle, driving) = crate::open_classic(
             adapter,
             ADDRESS.into(),
@@ -421,7 +481,8 @@ mod tests {
             .now_or_never()
             .expect("ends after the last cached reading");
         let state = handle.state();
-        assert_eq!(state.driver, Some("x08"));
+        assert_eq!(state.driver, Some("headset"));
+        assert_eq!(state.capabilities.model, None);
         assert_eq!(state.capabilities.features, [Feature::Battery]);
         assert_eq!(state.battery.unwrap().value.components[0].percent, 80);
         assert!(matches!(

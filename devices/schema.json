@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "manufacturer": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9 .+()_-]{0,63}$"
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9 .+()_-]{0,63}$"
+    },
+    "tests": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "platform": {
+            "type": "string",
+            "enum": [
+              "macos",
+              "linux"
+            ]
+          },
+          "transport": {
+            "type": "string",
+            "enum": [
+              "ble",
+              "classic"
+            ]
+          },
+          "firmware": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[A-Za-z0-9._-]{1,24}$"
+          },
+          "driver": {
+            "type": "string",
+            "enum": [
+              "sony",
+              "opo",
+              "headset",
+              "battery_service",
+              "unknown"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "hardware-tested",
+              "community-reported",
+              "experimental"
+            ]
+          },
+          "features": {
+            "type": "object",
+            "properties": {
+              "battery": {
+                "type": "string",
+                "enum": [
+                  "works",
+                  "does_not_work",
+                  "not_tested"
+                ]
+              },
+              "charging": {
+                "type": "string",
+                "enum": [
+                  "works",
+                  "does_not_work",
+                  "not_tested"
+                ]
+              },
+              "noise_cancellation": {
+                "type": "string",
+                "enum": [
+                  "works",
+                  "does_not_work",
+                  "not_tested"
+                ]
+              },
+              "transparency": {
+                "type": "string",
+                "enum": [
+                  "works",
+                  "does_not_work",
+                  "not_tested"
+                ]
+              },
+              "volume": {
+                "type": "string",
+                "enum": [
+                  "works",
+                  "does_not_work",
+                  "not_tested"
+                ]
+              },
+              "shared_audio": {
+                "type": "string",
+                "enum": [
+                  "works",
+                  "does_not_work",
+                  "not_tested"
+                ]
+              }
+            },
+            "required": [
+              "battery",
+              "charging",
+              "noise_cancellation",
+              "transparency",
+              "volume",
+              "shared_audio"
+            ],
+            "additionalProperties": false
+          },
+          "evidence": {
+            "type": "string",
+            "pattern": "^(README\\.md|docs/protocols\\.md|CHANGELOG\\.md|https://github\\.com/leue21/bluevia/issues/[1-9][0-9]*)$"
+          }
+        },
+        "required": [
+          "platform",
+          "transport",
+          "firmware",
+          "driver",
+          "status",
+          "features",
+          "evidence"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "manufacturer",
+    "model",
+    "tests"
+  ],
+  "additionalProperties": false
+}

@@ -16,13 +16,16 @@ struct ContentView: View {
                 if model.scanning { ProgressView().controlSize(.small) }
                 Menu {
                     Toggle("Low Battery Alerts", isOn: $alerts)
+                    Divider()
+                    Link("Request Device Support…", destination: Contribution.supportURL)
+                    Link("Device Compatibility…", destination: Contribution.matrixURL)
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .accessibilityLabel("Notification options")
+                .accessibilityLabel("BlueBud options")
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
@@ -77,6 +80,9 @@ struct ContentView: View {
                         HStack {
                             Text(output.name).lineLimit(1)
                             Spacer()
+                            if let reading = BatteryReading(parts: [], fallback: model.headsetLevels[output.address]) {
+                                BatteryBadge(reading: reading)
+                            }
                             OutputButton(model: model, output: output)
                         }
                         .padding(.horizontal, 14)
@@ -146,6 +152,10 @@ struct ContentView: View {
             let expanded = group.contains(model.selected) && model.expanded
             let output = model.sharedAudio.outputs.first { $0.address == group.connectedAddress }
             DeviceRow(model: model, group: group, output: output)
+                .contextMenu {
+                    Button("Report Compatibility…") { model.reportCompatibility(group) }
+                    Link("Request Device Support…", destination: Contribution.supportURL)
+                }
             if let output, expanded || model.sharedAudio.sharing {
                 VolumeControl(model: model, output: output)
             }
@@ -301,7 +311,8 @@ private struct DeviceDetails: View {
                     Text(noise.value.description).font(.caption)
                 }
             }
-            if let parts = model.state?.battery?.value.parts, parts.count > 1 {
+            if let parts = model.state?.battery?.value.parts,
+               parts.contains(where: { $0.known && ["left", "right", "case"].contains($0.name ?? "") }) {
                 HStack(spacing: 9) {
                     ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                         if let reading = BatteryReading(part: part) {
@@ -327,6 +338,10 @@ private struct DeviceDetails: View {
                             set: { model.setRemembered(group.id, $0) }
                         ))
                     }
+                    if let group = model.selectedGroup {
+                        Button("Report Compatibility…") { model.reportCompatibility(group) }
+                    }
+                    Link("Request Device Support…", destination: Contribution.supportURL)
                     Button("Close Controls") { model.close() }
                 }
                 .padding(.top, 6)

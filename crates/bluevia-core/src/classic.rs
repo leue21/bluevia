@@ -18,12 +18,41 @@ pub struct ClassicDevice {
     pub connected: bool,
 }
 
+/// Percentages reported by the host. An absent value is unknown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeadsetLevels {
+    pub single: Option<u8>,
+    pub left: Option<u8>,
+    pub right: Option<u8>,
+    pub case: Option<u8>,
+}
+
+impl HeadsetLevels {
+    pub fn summary(self) -> Option<u8> {
+        self.left
+            .into_iter()
+            .chain(self.right)
+            .min()
+            .or(self.single)
+    }
+}
+
 pub trait ClassicAdapter: Send + Sync {
     fn paired(&self) -> Operation<'_, Vec<ClassicDevice>>;
 
     /// Single headset level cached by the OS. None means no reading is available.
     fn headset_battery<'a>(&'a self, _address: &'a str) -> Operation<'a, Option<u8>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Cached component levels when the host distinguishes individual earbuds.
+    fn headset_levels<'a>(&'a self, address: &'a str) -> Operation<'a, HeadsetLevels> {
+        Box::pin(async move {
+            Ok(HeadsetLevels {
+                single: self.headset_battery(address).await?,
+                ..Default::default()
+            })
+        })
     }
 
     /// Which of `services` the OS's cached service records list for the device, from its

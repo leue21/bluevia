@@ -24,6 +24,7 @@ pub enum Format {
 pub enum Topic {
     General,
     Devices,
+    Diagnose,
     Scan,
     Inspect,
     Read,
@@ -52,6 +53,13 @@ pub struct Session {
 
 #[derive(Debug)]
 pub enum Command {
+    Diagnose {
+        id: Option<DeviceId>,
+        duration: Duration,
+        timeout: Duration,
+        export: Option<PathBuf>,
+        inspect: bool,
+    },
     Devices {
         duration: Duration,
         timeout: Duration,
@@ -148,6 +156,7 @@ impl Topic {
         match self {
             Self::General => "bluevia help",
             Self::Devices => "bluevia help devices",
+            Self::Diagnose => "bluevia help diagnose",
             Self::Scan => "bluevia help scan",
             Self::Inspect => "bluevia help inspect",
             Self::Read => "bluevia help read",
@@ -166,6 +175,7 @@ impl Topic {
         match self {
             Self::General => HELP,
             Self::Devices => DEVICES_HELP,
+            Self::Diagnose => DIAGNOSE_HELP,
             Self::Scan => SCAN_HELP,
             Self::Inspect => INSPECT_HELP,
             Self::Read => READ_HELP,
@@ -184,6 +194,7 @@ impl Topic {
         match self {
             Self::General => "bluevia",
             Self::Devices => "devices",
+            Self::Diagnose => "diagnose",
             Self::Scan => "scan",
             Self::Inspect => "inspect",
             Self::Read => "read",
@@ -201,6 +212,7 @@ impl Topic {
     fn from_command(name: &str) -> Option<Self> {
         match name {
             "devices" => Some(Self::Devices),
+            "diagnose" => Some(Self::Diagnose),
             "scan" => Some(Self::Scan),
             "inspect" => Some(Self::Inspect),
             "read" => Some(Self::Read),
@@ -220,6 +232,7 @@ impl Topic {
     fn accepts(self, flag: &str) -> bool {
         const SESSION: [&str; 2] = ["--discovery-timeout", "--timeout"];
         match self {
+            Self::Diagnose => matches!(flag, "--duration" | "--timeout" | "--export" | "--inspect"),
             Self::Devices => matches!(flag, "--duration" | "--timeout"),
             Self::Scan => matches!(flag, "--duration" | "--service" | "--name" | "--timeout"),
             Self::Inspect => SESSION.contains(&flag) || flag == "--read-all",
@@ -256,14 +269,15 @@ Bluevia BLE inspector
 Usage: bluevia [--mock] [--format text|json|ndjson] <command> [options]
 
 Commands:
-  devices       List logical devices across BLE and Classic Bluetooth
+  diagnose   Preview or export a privacy-filtered compatibility report
+  devices    List logical devices across BLE and Classic Bluetooth
   scan       List advertising BLE devices
   inspect    Connect to one device and list its GATT services
   read       Read one characteristic
   watch      Stream notifications from one characteristic
   write      Write bytes to one characteristic
   exchange   Run a scripted subscribe/write sequence over one connection
-  battery    Show battery levels (OPO, Sony, X08 or Battery Service)
+  battery    Show battery levels (OPO, Sony, headset or Battery Service)
   anc        Show or set noise control (OPO or Sony)
   gestures   Show tap-gesture assignments (OPO protocol)
   paired     List Classic Bluetooth devices paired with this computer (macOS)
@@ -291,6 +305,22 @@ Exit status:
 
 With --format json, failures print {\"schema_version\", \"backend\", \"error\":
 {\"code\", \"message\"}} on stdout. A readable message always goes to stderr.
+";
+
+const DIAGNOSE_HELP: &str =
+    "Usage: bluevia diagnose [DEVICE_ID] [--inspect] [--export FILE] [--duration D] [--timeout D]
+
+Show connected endpoints or select one raw endpoint ID from bluevia devices.
+An explicit ID may also select a paired or nearby device. By default, discovery
+does not connect. --inspect connects to one BLE device for GATT metadata and
+disconnects. No characteristic values are read or written. No uploads. --duration bounds scanning (default 5s). Reports omit raw
+names, identifiers and payloads. Only exact public catalog names are included.
+Catalog results are prior observations, not test results for this unit.
+--export creates a new JSON file for a single endpoint. Review before sharing.
+
+Examples:
+  bluevia diagnose
+  bluevia --mock diagnose mock:battery --export report.json
 ";
 
 const DEVICES_HELP: &str = "Usage: bluevia devices [--duration D] [--timeout D]
@@ -468,7 +498,8 @@ At the start it sends the same read-only queries as `battery` and `anc` without
 a mode, once; it changes no settings. Features the device does not offer are
 shown as notes. Ends on Ctrl-C, after --duration (up to 24h) or when the link
 closes, and closes what it opened. With a paired device's Bluetooth address as
-DEVICE_ID (macOS), it uses the Classic path. X08 polls the OS every five seconds. Unavailable with
+DEVICE_ID (macOS), it uses the Classic path. Generic headsets poll the OS every five
+seconds. Unavailable with
 --replay. --format text or ndjson; ndjson emits start, state, note and end
 events.
 
@@ -527,7 +558,7 @@ Examples:
 const BATTERY_HELP: &str = "\
 Usage: bluevia battery DEVICE_ID [--discovery-timeout D] [--timeout D]
 
-Connect, query battery levels, then disconnect. The source depends on what the
+Read battery levels, closing any link opened for the query. The source depends on what the
 device offers:
 
   OPO protocol      Service 0000079a-d102-11e1-9b23-00025b00a5a5, used by some
@@ -538,7 +569,8 @@ device offers:
                     reports 0% while the buds are out of it, meaning unknown;
                     it is shown as unknown.
                     A bud in the case is shown as (charging).
-  X08 (macOS)       Reads the connected headset’s cached level by paired address.
+  Headset (macOS)   Reads cached battery levels for connected Classic audio devices.
+                    No control channel is opened. Missing readings are unknown.
   Battery Service   Standard service 180f: reads Battery Level (2a19).
   Sony (macOS)      With a paired device's Bluetooth address as DEVICE_ID (see
                     bluevia paired): opens Sony's RFCOMM service (table set 2,
@@ -609,10 +641,12 @@ struct Raw {
     discovery_timeout: Option<Duration>,
     timeout: Option<Duration>,
     read_all: bool,
+    inspect: bool,
     services: Vec<Uuid>,
     characteristic: Option<Uuid>,
     hex: Option<Vec<u8>>,
     script: Option<PathBuf>,
+    export: Option<PathBuf>,
     dry_run: bool,
     mode: Option<WriteMode>,
     name: Option<String>,
@@ -678,6 +712,18 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Parsed, UsageErro
                 let uuid = uuid_value("--characteristic", args.next())?;
                 set_once("--characteristic", &mut raw.characteristic, uuid)?;
                 "--characteristic"
+            }
+            "--inspect" => {
+                raw.inspect = true;
+                "--inspect"
+            }
+            "--export" => {
+                let path = args
+                    .next()
+                    .filter(|path| !path.is_empty() && !path.starts_with('-'))
+                    .ok_or_else(|| general("--export requires a file path"))?;
+                set_once("--export", &mut raw.export, PathBuf::from(path))?;
+                "--export"
             }
             "--script" => {
                 let path = args
@@ -817,7 +863,7 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
         _ => rest,
     };
     let id = match (topic, rest) {
-        (Topic::Scan | Topic::Paired | Topic::Devices, []) => None,
+        (Topic::Scan | Topic::Paired | Topic::Devices | Topic::Diagnose, []) => None,
         (Topic::Devices, [extra, ..]) => {
             return Err(usage(format!("devices takes no arguments, got {extra}")));
         }
@@ -856,6 +902,17 @@ fn build(raw: Raw) -> Result<Parsed, UsageError> {
         }
     };
     let command = match (topic, id) {
+        (Topic::Diagnose, None) if raw.inspect => {
+            return Err(usage("--inspect requires a BLE DEVICE_ID".into()));
+        }
+        (Topic::Diagnose, id) => Command::Diagnose {
+            inspect: raw.inspect,
+            id,
+            export: raw.export,
+            duration: within(&usage, "--duration", raw.duration, MAX_OPERATION)?
+                .unwrap_or(DEFAULT_DISCOVERY),
+            timeout,
+        },
         (Topic::Devices, _) => Command::Devices {
             duration: within(&usage, "--duration", raw.duration, MAX_OPERATION)?
                 .unwrap_or(DEFAULT_DISCOVERY),

@@ -49,6 +49,14 @@ final class DeviceNotificationTests: XCTestCase {
         XCTAssertTrue(policy.connections([group(driver: nil)]).isEmpty)
     }
 
+    func testGenericHeadsetConnectionIsAnnouncedOnce() {
+        var policy = DeviceNotificationPolicy()
+        _ = policy.connections([])
+        let headset = group(driver: "headset")
+        XCTAssertEqual(policy.connections([headset]).first?.reason, .connected)
+        XCTAssertTrue(policy.connections([headset]).isEmpty)
+    }
+
     func testInitialNoiseIsConnectionStateAndDuplicatePushesAreSilent() {
         var policy = DeviceNotificationPolicy()
         XCTAssertNil(policy.state(state(link: .opening), group: group()))

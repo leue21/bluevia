@@ -1,0 +1,22 @@
+{
+  "manufacturer": null,
+  "model": "X08",
+  "tests": [
+    {
+      "platform": "macos",
+      "transport": "classic",
+      "firmware": null,
+      "driver": "headset",
+      "status": "hardware-tested",
+      "features": {
+        "battery": "works",
+        "charging": "not_tested",
+        "noise_cancellation": "not_tested",
+        "transparency": "not_tested",
+        "volume": "works",
+        "shared_audio": "works"
+      },
+      "evidence": "CHANGELOG.md"
+    }
+  ]
+}

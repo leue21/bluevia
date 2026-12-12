@@ -23,6 +23,79 @@ pub fn outcome(
 ) -> io::Result<()> {
     if format == Format::Text {
         return match outcome {
+            Outcome::Diagnose(report) => {
+                if report.devices.is_empty() {
+                    return writeln!(
+                        out,
+                        "No connected endpoints. Use bluevia devices and diagnose DEVICE_ID."
+                    );
+                }
+                for device in &report.devices {
+                    writeln!(
+                        out,
+                        "Model       {}",
+                        device.model.unwrap_or("Unknown (name withheld)")
+                    )?;
+                    writeln!(
+                        out,
+                        "Transport   {:?} ({})",
+                        device.transport,
+                        if device.connected {
+                            "connected"
+                        } else {
+                            "not connected"
+                        }
+                    )?;
+                    writeln!(out, "Driver      {}", device.driver.unwrap_or("unknown"))?;
+                    if !device.services.is_empty() {
+                        writeln!(out, "Advertised  {}", device.services.join(", "))?;
+                    }
+                    if let Some(gatt) = &device.gatt {
+                        writeln!(
+                            out,
+                            "GATT        {} services, {} characteristics",
+                            gatt.service_count, gatt.characteristic_count
+                        )?;
+                        if gatt.readable_battery_level {
+                            writeln!(out, "Candidate   Battery Service")?;
+                        }
+                        if gatt.opo_command && gatt.opo_response {
+                            writeln!(out, "Candidate   OPO")?;
+                        }
+                    }
+                    if let Some(available) = device.battery_reading {
+                        writeln!(
+                            out,
+                            "OS battery  {}",
+                            if available { "available" } else { "unknown" }
+                        )?;
+                    }
+                    if device.catalog_tests.is_empty() {
+                        writeln!(
+                            out,
+                            "Catalog     No matching tests for this platform and transport"
+                        )?;
+                    }
+                    for test in &device.catalog_tests {
+                        writeln!(
+                            out,
+                            "Catalog     {} (firmware {})",
+                            test["status"].as_str().unwrap_or("unknown"),
+                            test["firmware"].as_str().unwrap_or("unknown")
+                        )?;
+                        if let Some(features) = test["features"].as_object() {
+                            for (name, result) in features {
+                                writeln!(
+                                    out,
+                                    "  {name:<20} {}",
+                                    result.as_str().unwrap_or("unknown")
+                                )?;
+                            }
+                        }
+                    }
+                }
+                Ok(())
+            }
             Outcome::Devices { groups } => {
                 writeln!(out, "NAME  CONN  TRANSPORT  PRIMARY_ID")?;
                 for group in groups {
@@ -200,6 +273,7 @@ pub fn outcome(
         };
     }
     let value = match outcome {
+        Outcome::Diagnose(report) => return writeln!(out, "{}", report.json()),
         Outcome::Devices { groups } => {
             json!({ "schema_version": SCHEMA_VERSION, "backend": backend, "groups": groups })
         }

@@ -187,28 +187,9 @@ pub async fn classic_entries(
 ) -> Result<Vec<ClassicEntry>> {
     let mut entries = Vec::new();
     for device in paired(adapter, timer, limit).await? {
-        if crate::drivers::x08::matches_device(&device) {
-            entries.push(ClassicEntry {
-                device,
-                driver: Some(crate::drivers::x08::DRIVER),
-            });
-            continue;
-        }
-        let mut driver = None;
-        for candidate in crate::classic::drivers() {
-            let services = candidate.services();
-            let cached = bounded(
-                timer,
-                limit,
-                "read cached services",
-                adapter.cached_services(&device.address, &services),
-            )
-            .await?;
-            if !cached.is_empty() {
-                driver = Some(candidate.name());
-                break;
-            }
-        }
+        let cached =
+            crate::classic::cached_services(adapter, &device.address, timer, limit).await?;
+        let driver = crate::classic::cached_driver(&cached);
         entries.push(ClassicEntry { device, driver });
     }
     Ok(entries)

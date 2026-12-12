@@ -19,6 +19,24 @@ uses the same Rust resolver, with additional associations saved in its local
 preferences; those preferences are not read by the CLI. Raw `scan` and `paired`
 output is unchanged.
 
+On macOS, a paired Classic device with a cached Audio Sink, Handsfree or
+Headset service can use the read-only `headset` driver. Sony and OPO service
+matches take priority. The device name is not used to identify this fallback.
+The X08 driver identifier changes from `x08` to `headset`. The battery protocol
+identifier remains `headset_battery`.
+
+Connect the headset in macOS first. Use the address from its Classic entry.
+
+```sh
+bluevia --format json devices | jq '.groups[].entries[] | select(.driver == "headset")'
+bluevia battery 00-00-5e-00-53-01
+bluevia monitor 00-00-5e-00-53-01 --duration 30s
+```
+
+The monitor polls the OS cache every five seconds. The hardware may update
+less frequently. A missing battery reading does not imply a disconnected
+headset. In JSON, check `known` before using a component percentage.
+
 ## Command examples
 
 ```sh
@@ -162,3 +180,26 @@ cargo run -p bluevia-cli -- --replay captures/device.json \
     --replay captures/battery.ndjson watch '<device-id>' --service 180f --characteristic 2a19
 ```
 
+
+## Diagnostics
+
+```sh
+bluevia diagnose
+bluevia --format json diagnose '<endpoint-id>'
+bluevia diagnose '<endpoint-id>' --export bluevia-report.json
+bluevia diagnose '<ble-endpoint-id>' --inspect
+```
+
+Use `bluevia devices` to find a local endpoint ID. Without an ID the native
+preview covers connected endpoints. Export requires one endpoint and a new
+file path. The command never uploads a report.
+
+The default scan does not open a control session. With an explicit BLE ID,
+`--inspect` connects to enumerate GATT metadata and disconnects. The report
+includes counts and known protocol hints. It omits characteristic values,
+custom UUIDs, raw endpoint IDs and personal names.
+
+A public model appears only on an exact catalog match. Catalog tests describe
+previous results for that platform and transport. Firmware in those results
+belongs to the earlier test. A null observation means unknown. Review the JSON
+before sharing it via the [contribution forms](../CONTRIBUTING.md).
