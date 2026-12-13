@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BlueBud for Mac | Share Bluetooth audio and check headphone batteries</title>
+  <meta name="description" content="Play audio through two Bluetooth headphones on one Mac. Check battery levels, control noise cancellation and find tested models in BlueBud’s open-source compatibility list.">
+  <link rel="canonical" href="{{base}}">
+  <meta property="og:title" content="BlueBud — Two headphones. One Mac.">
+  <meta property="og:description" content="Share audio and control Bluetooth headphones from your macOS menu bar. Free and open source.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="{{base}}">
+  <meta property="og:image" content="{{base}}social.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="search.js" defer></script>
+</head>
+<body>
+<header><nav class="wrap" aria-label="Main">
+  <a class="brand" href="./"><img src="icon.png" width="46" height="46" alt="">BlueBud</a>
+  <a href="#devices">Compatibility</a><a href="#guide">Guide</a>
+  <a href="{{repo}}">GitHub ↗</a>
+</nav></header>
+<main>
+<section class="hero">
+  <div class="wrap split">
+    <div>
+      <p class="eyebrow">BlueBud for macOS</p>
+      <h1>Two headphones.<br><span>One Mac.</span></h1>
+      <p class="intro">Share audio with a friend, check battery levels and switch noise modes from your Mac’s menu bar.</p>
+      <div class="actions"><a class="button" href="#install">Get BlueBud <span aria-hidden="true">↓</span></a><a href="#devices">Check your headphones →</a></div>
+      <p class="fine">Free and open source · Apple Silicon · macOS 14+</p>
+    </div>
+    <div class="art"><img src="menu.png" alt="BlueBud showing Shared Audio active for OPPO Enco Air4 and X08, with separate volume sliders and sample battery levels" width="680" height="854"></div>
+  </div>
+</section>
+<section class="wrap block" id="devices">
+  <p class="eyebrow">Device compatibility</p>
+  <h2>Find your headphones</h2>
+  <p>Check which features people have tested on your model. Untested features may still work.</p>
+  <div id="filters" hidden>
+    <input id="query" type="search" aria-label="Search brand or model" placeholder="Search by brand or model" maxlength="100">
+    <select id="feature" aria-label="Show only models with a working feature"><option value="">All features</option>{{options}}</select>
+    <button id="clear" type="button">Reset</button>
+    <small id="count" role="status"></small>
+  </div>
+  <div class="results">
+    <table aria-label="Device test results">
+      <thead><tr><th scope="col">Headphones</th>{{headers}}<th scope="col">Evidence</th></tr></thead>
+      <tbody>{{rows}}</tbody>
+    </table>
+    <p id="empty" hidden>No matching results. Try another feature or search for part of the model name.</p>
+  </div>
+  <p class="fine">ANC means active noise cancellation. Results depend on firmware and connection type.</p>
+  <aside><div><h3>Don’t see your model?</h3>
+    <p>Try Shared Audio with two connected pairs, even if neither is listed. Choose <strong>Report Compatibility…</strong> in BlueBud to review your results locally before sharing.</p></div>
+    <div><a href="{{repo}}/issues/new?template=compatibility.yml">Report results ↗</a>
+    <a href="{{repo}}/issues/new?template=device-support.yml">Request support ↗</a></div>
+  </aside>
+</section>
+<section id="guide"><div class="wrap block">
+  <p class="eyebrow">Menu bar guide</p>
+  <h2>How to use BlueBud</h2>
+  <details open><summary>How do I connect two Bluetooth headphones to a Mac?</summary>
+    <p>Connect both pairs in macOS Bluetooth settings. When exactly two Bluetooth outputs are available, turn on <strong>Shared Audio</strong> in BlueBud. The two filled speaker icons show where sound is playing. Adjust each volume separately if macOS allows it.</p>
+    <p>Turn sharing off to return to one headset, or select a speaker icon to choose which pair keeps playing. Apps with their own audio output settings may bypass sharing. Bluetooth delay can differ between pairs.</p>
+  </details>
+  <details><summary>Can I monitor headphone battery levels on macOS?</summary>
+    <p>Open BlueBud to see the battery levels your device reports. Some earbuds report left, right and case levels separately. Generic Bluetooth Classic headsets use the last reading available from macOS. Missing readings are unknown.</p>
+  </details>
+  <details><summary>Which Sony WH-1000XM5 controls work on Mac?</summary>
+    <p>BlueBud supports battery reporting, noise cancellation and transparency on the WH-1000XM5. Expand the device in the menu bar to see available modes. The <a href="{{repo}}/issues/1">hardware report</a> covers firmware 2.5.1.</p>
+  </details>
+</div></section>
+<section class="wrap block" id="install">
+  <p class="eyebrow">Installation</p>
+  <h2>Get BlueBud for Mac</h2>
+  <p>On Apple Silicon with macOS 14 or later, install with Homebrew.</p>
+  <pre><code>brew install --cask leue21/tap/bluebud</code></pre>
+  <p>Or download the <strong>BlueBud ZIP</strong> from <a href="{{repo}}/releases/latest">GitHub Releases ↗</a>, unzip it and move BlueBud to Applications.</p>
+  <p class="fine">BlueBud is experimental, ad hoc signed and unnotarized. macOS may require <a href="https://support.apple.com/en-us/102445">first-launch approval</a>. Allow Bluetooth access when prompted.</p>
+</section>
+</main>
+<footer><div class="wrap"><strong>BlueBud</strong> <span>Powered by <a href="{{repo}}">Bluevia</a></span><a href="{{repo}}#bluevia-cli">CLI for Mac and Linux</a><a href="{{repo}}/blob/main/CONTRIBUTING.md">Contribute</a></div></footer>
+</body>
+</html>

@@ -118,3 +118,16 @@ and synthetic-device Swift tests.
 `third_party/bluer` is bluer 0.16.1, the BlueZ binding Bluest 0.6.9 requires
 on Linux, with twelve one-line fixes so it compiles with Rust 1.100.1. See
 `third_party/bluer/BLUEVIA-PATCH.md`; it goes once Bluest moves to bluer 0.17.
+
+## BlueBud website
+
+Run `make site` and `python3 -m http.server 8000 --bind 127.0.0.1 --directory target/site`
+to preview the site at <http://127.0.0.1:8000/>. Edit the template, CSS and
+browser script in `website/`. The build generates static HTML from the same
+validated hardware records as the CLI. Refresh the 128px web icon after app
+icon changes with `sips -Z 128 apps/macos/Resources/AppIcon.png --out website/icon.png`.
+
+The BlueBud website workflow deploys to `https://leue21.github.io/bluevia/`
+on relevant pushes to main. GitHub Pages must use GitHub Actions as its source.
+Only the generated files in `target/site` are uploaded. Run the workflow manually
+from main to redeploy without a source change.

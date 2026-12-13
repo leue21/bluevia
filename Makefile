@@ -29,3 +29,8 @@ bindings:
 
 compatibility:
 	python3 scripts/compatibility.py
+
+.PHONY: site
+site:
+	python3 scripts/compatibility.py --check
+	python3 scripts/build_site.py
