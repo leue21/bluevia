@@ -11,6 +11,16 @@ spec.loader.exec_module(compatibility)
 
 
 class CompatibilityTests(unittest.TestCase):
+    def test_soundcore_aliases_are_unique_and_brand_specific(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "names.json"
+            invalid = [{"names": names, "control": False}
+                       for names in ([], ["Other Q30"], ["Soundcore Q30", "Soundcore q30"])]
+            for profile in [*invalid, {"names": ["Soundcore Q30"]}, ["Soundcore Q30"]]:
+                path.write_text(json.dumps([profile]))
+                with self.assertRaises(ValueError):
+                    compatibility.soundcore_profiles(path)
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -53,6 +63,17 @@ class CompatibilityTests(unittest.TestCase):
         self.record["tests"][0]["features"]["battery"] = "maybe"
         with self.assertRaises(ValueError):
             compatibility.validate(self.record)
+
+    def test_experimental_profiles_cannot_override_known_profiles(self):
+        file = self.root / "profiles.json"
+        valid = {"name": "OnePlus Example", "product": "063014", "anc": 1}
+        for change in ({"name": "OPPO Enco Air4"}, {"product": "067014"},
+                       {"name": "OnePlus Example"}, {"product": "063014"}, {"anc": 4}):
+            other = dict(valid, name="OPPO Example", product="064010")
+            other.update(change)
+            file.write_text(json.dumps([valid, other]))
+            with self.assertRaises(ValueError):
+                compatibility.experimental_profiles(file)
 
     def test_community_claims_need_an_issue(self):
         self.record["tests"][0].update(status="community-reported", evidence="README.md")

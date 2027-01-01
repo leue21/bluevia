@@ -26,14 +26,14 @@
     "model": "Life Q30",
     "tests": [
       {
-        "driver": "headset",
-        "evidence": "CHANGELOG.md",
+        "driver": "soundcore",
+        "evidence": "docs/protocols.md",
         "features": {
           "battery": "works",
           "charging": "not_tested",
-          "noise_cancellation": "not_tested",
+          "noise_cancellation": "works",
           "shared_audio": "not_tested",
-          "transparency": "not_tested",
+          "transparency": "works",
           "volume": "not_tested"
         },
         "firmware": null,
@@ -65,6 +65,41 @@
       }
     ]
   },
+  "oneplus buds 3": {
+    "manufacturer": "OnePlus",
+    "model": "Buds 3",
+    "tests": []
+  },
+  "oneplus buds pro 2": {
+    "manufacturer": "OnePlus",
+    "model": "Buds Pro 2",
+    "tests": []
+  },
+  "oneplus buds pro 2r": {
+    "manufacturer": "OnePlus",
+    "model": "Buds Pro 2R",
+    "tests": []
+  },
+  "oneplus buds pro 3": {
+    "manufacturer": "OnePlus",
+    "model": "Buds Pro 3",
+    "tests": []
+  },
+  "oneplus nord buds 2": {
+    "manufacturer": "OnePlus",
+    "model": "Nord Buds 2",
+    "tests": []
+  },
+  "oneplus nord buds 3": {
+    "manufacturer": "OnePlus",
+    "model": "Nord Buds 3",
+    "tests": []
+  },
+  "oneplus nord buds 3 pro": {
+    "manufacturer": "OnePlus",
+    "model": "Nord Buds 3 Pro",
+    "tests": []
+  },
   "oneplus nord buds 4": {
     "manufacturer": "OnePlus",
     "model": "Nord Buds 4",
@@ -86,6 +121,11 @@
         "transport": "ble"
       }
     ]
+  },
+  "oppo enco air3 pro": {
+    "manufacturer": "OPPO",
+    "model": "Enco Air3 Pro",
+    "tests": []
   },
   "oppo enco air4": {
     "manufacturer": "OPPO",
@@ -109,6 +149,16 @@
       }
     ]
   },
+  "oppo enco air4 pro": {
+    "manufacturer": "OPPO",
+    "model": "Enco Air4 Pro",
+    "tests": []
+  },
+  "oppo enco x2": {
+    "manufacturer": "OPPO",
+    "model": "Enco X2",
+    "tests": []
+  },
   "sony wh-1000xm5": {
     "manufacturer": "Sony",
     "model": "WH-1000XM5",
@@ -131,19 +181,34 @@
       }
     ]
   },
+  "soundcore life q20": {
+    "manufacturer": "Soundcore",
+    "model": "Life Q20",
+    "tests": []
+  },
+  "soundcore life q20+": {
+    "manufacturer": "Soundcore",
+    "model": "Life Q20+",
+    "tests": []
+  },
+  "soundcore life q20+ se": {
+    "manufacturer": "Soundcore",
+    "model": "Life Q20+ SE",
+    "tests": []
+  },
   "soundcore life q30": {
     "manufacturer": "Soundcore",
     "model": "Life Q30",
     "tests": [
       {
-        "driver": "headset",
-        "evidence": "CHANGELOG.md",
+        "driver": "soundcore",
+        "evidence": "docs/protocols.md",
         "features": {
           "battery": "works",
           "charging": "not_tested",
-          "noise_cancellation": "not_tested",
+          "noise_cancellation": "works",
           "shared_audio": "not_tested",
-          "transparency": "not_tested",
+          "transparency": "works",
           "volume": "not_tested"
         },
         "firmware": null,
@@ -152,6 +217,63 @@
         "transport": "classic"
       }
     ]
+  },
+  "soundcore life q35": {
+    "manufacturer": "Soundcore",
+    "model": "Life Q35",
+    "tests": []
+  },
+  "soundcore life tune": {
+    "manufacturer": "Soundcore",
+    "model": "Life Tune",
+    "tests": []
+  },
+  "soundcore life tune pro": {
+    "manufacturer": "Soundcore",
+    "model": "Life Tune Pro",
+    "tests": []
+  },
+  "soundcore life tune xr": {
+    "manufacturer": "Soundcore",
+    "model": "Life Tune XR",
+    "tests": []
+  },
+  "soundcore q20": {
+    "manufacturer": "Soundcore",
+    "model": "Life Q20",
+    "tests": []
+  },
+  "soundcore q30": {
+    "manufacturer": "Soundcore",
+    "model": "Life Q30",
+    "tests": [
+      {
+        "driver": "soundcore",
+        "evidence": "docs/protocols.md",
+        "features": {
+          "battery": "works",
+          "charging": "not_tested",
+          "noise_cancellation": "works",
+          "shared_audio": "not_tested",
+          "transparency": "works",
+          "volume": "not_tested"
+        },
+        "firmware": null,
+        "platform": "macos",
+        "status": "hardware-tested",
+        "transport": "classic"
+      }
+    ]
+  },
+  "soundcore q35": {
+    "manufacturer": "Soundcore",
+    "model": "Life Q35",
+    "tests": []
+  },
+  "soundcore tune": {
+    "manufacturer": "Soundcore",
+    "model": "Life Tune",
+    "tests": []
   },
   "wh-1000xm5": {
     "manufacturer": "Sony",

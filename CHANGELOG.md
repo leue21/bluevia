@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.5.0
+
+### Several devices at once
+
+- Control several devices at once in BlueBud. Each open device keeps its own
+  connection, battery, noise control and settings. Every remembered device
+  opens when macOS connects it, and a failed connection offers **Try Again**.
+- Show Classic devices and audio output changes as soon as macOS reports them,
+  instead of within five seconds.
+- Retry a failed automatic opening twice. Stop reopening a device whose link
+  drops three times in a row soon after opening. Open it by hand to start over.
+- Show connection notifications one after another when devices connect together.
+- Show the battery of the device in use in the menu bar, or the lowest level
+  among open devices.
+- Add **About BlueBud** and **Check for Updates…**. BlueBud contacts GitHub only
+  when you choose to check.
+
+### Fixes and performance
+
+- Fix a memory leak of a few megabytes per minute on macOS, which grew BlueBud
+  to hundreds of megabytes within hours. Refreshes with 12 paired
+  devices now take about 5 ms instead of 320 ms.
+- Keep other Classic devices responsive while one is connecting, and close an
+  RFCOMM channel that opens after its request timed out.
+
+### More devices
+
+- Switch between cancellation, transparency and off on Soundcore Life Q30.
+  Seven more Soundcore models have experimental read-only support. BlueBud
+  keeps the control connection open and reopens it when it drops; this is not
+  yet tested on hardware.
+- Add ten experimental OnePlus and OPPO profiles with read-only noise-mode
+  decoding. List them separately from tested devices in compatibility search.
+- Add experimental hardware EQ presets for OPPO Enco Air4 and OnePlus Nord
+  Buds 4 in BlueBud. Read touch assignments on supported OPO devices.
+  [Hardware verification is pending](docs/protocols.md#opo-equalizer-presets-experimental).
+- Group Sony WI and LinkBuds LE aliases with matching Classic devices when
+  the Sony control service is present.
+
+### For developers
+
+- Move the rules for opening, retrying and replacing connections from BlueBud
+  to `bluevia-device::manager`, with a `DeviceManager` in the Swift bindings.
+- Simulate earbuds with noise control, equalizer and touch controls in demo
+  mode. Tests can drop their link, delay replies and take them out of range.
+
 ## 0.4.0
 
 ### Generic Bluetooth headsets and community reports

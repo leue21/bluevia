@@ -8,6 +8,8 @@ license.workspace = true
 
 [dependencies]
 bluevia-core.workspace = true
+bluevia-opo.workspace = true
+futures-channel.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
 

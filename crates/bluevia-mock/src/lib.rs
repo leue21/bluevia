@@ -1,11 +1,15 @@
 //! Deterministic, in-memory BLE backend. No Bluetooth access or background tasks.
 
+mod earbuds;
+
+pub use earbuds::SimulatedEarbuds;
+
 use bluevia_core::ownership::{Lease, LeaseSet};
 use bluevia_core::*;
 use futures_core::Stream;
 use futures_util::{StreamExt, stream};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -13,6 +17,9 @@ use std::{
     },
     task::{Context, Poll},
 };
+
+/// Receives every value written to a characteristic.
+pub type WriteHandler = Arc<dyn Fn(&[u8]) -> Result<()> + Send + Sync>;
 
 /// Produces a fresh notification stream for each subscription.
 pub type NotificationSource = Arc<dyn Fn() -> Events<'static, Vec<u8>> + Send + Sync>;
@@ -25,6 +32,8 @@ pub struct MockCharacteristic {
     pub notifications: Vec<Vec<u8>>,
     /// Overrides `notifications`, e.g. to pace values with a runtime timer this crate lacks.
     pub notification_source: Option<NotificationSource>,
+    /// Called on writes instead of storing the value, for devices that react to commands.
+    pub write_handler: Option<WriteHandler>,
     value: Arc<Mutex<Option<Vec<u8>>>>,
     subscriptions: LeaseSet<()>,
 }
@@ -45,6 +54,7 @@ impl MockCharacteristic {
             properties,
             notifications: Vec::new(),
             notification_source: None,
+            write_handler: None,
             value: Arc::new(Mutex::new(value)),
             subscriptions: LeaseSet::default(),
         }
@@ -77,6 +87,8 @@ pub const DEMO_SCRATCH_CHARACTERISTIC: Uuid =
 
 pub struct MockAdapter {
     devices: Vec<MockDevice>,
+    /// Devices taken out of range by [`MockAdapter::set_present`].
+    absent: Mutex<HashSet<DeviceId>>,
     scanning: Arc<AtomicBool>,
     connections: LeaseSet<DeviceId>,
 }
@@ -85,25 +97,35 @@ impl MockAdapter {
     pub fn new(devices: Vec<MockDevice>) -> Self {
         Self {
             devices,
+            absent: Mutex::default(),
             scanning: Arc::new(AtomicBool::new(false)),
             connections: LeaseSet::default(),
         }
     }
 
+    /// [`MockAdapter::demo`] plus `earbuds` and `mock:headphones` (Battery Service at 18 %),
+    /// which the OS holds, for interfaces that show several devices at once.
+    pub fn demo_collection(earbuds: &SimulatedEarbuds) -> Self {
+        let mut devices = Self::demo().devices;
+        devices.push(earbuds.device());
+        devices.push(MockDevice {
+            advertisement: held(
+                "mock:headphones",
+                "Bluevia demo headphones",
+                BATTERY_SERVICE,
+            ),
+            services: vec![MockService {
+                uuid: BATTERY_SERVICE,
+                characteristics: vec![battery_level(18)],
+            }],
+        });
+        Self::new(devices)
+    }
+
     /// Synthetic Battery Service plus a writable scratch characteristic in a custom
     /// service, explicitly unrelated to any headphone model.
     pub fn demo() -> Self {
-        let service = Uuid::from_u128(0x0000180f_0000_1000_8000_00805f9b34fb);
-        let characteristic = Uuid::from_u128(0x00002a19_0000_1000_8000_00805f9b34fb);
-        let mut battery = MockCharacteristic::new(
-            characteristic,
-            Properties {
-                read: true,
-                notify: true,
-                ..Properties::default()
-            },
-            vec![85],
-        );
+        let mut battery = battery_level(85);
         battery.notifications = vec![vec![84], vec![83]];
         let scratch = MockCharacteristic::new(
             DEMO_SCRATCH_CHARACTERISTIC,
@@ -120,7 +142,7 @@ impl MockAdapter {
                 id: DeviceId("mock:battery".into()),
                 name: Some("Bluevia demo sensor".into()),
                 rssi: Some(-42),
-                services: vec![service],
+                services: vec![BATTERY_SERVICE],
                 manufacturer_data: BTreeMap::new(),
                 service_data: BTreeMap::new(),
                 connectable: true,
@@ -128,7 +150,7 @@ impl MockAdapter {
             },
             services: vec![
                 MockService {
-                    uuid: service,
+                    uuid: BATTERY_SERVICE,
                     characteristics: vec![battery],
                 },
                 MockService {
@@ -139,8 +161,54 @@ impl MockAdapter {
         }])
     }
 
+    /// Takes a device out of range, or brings it back. Ends no connection by itself.
+    pub fn set_present(&self, id: &DeviceId, present: bool) {
+        let mut absent = self.absent.lock().unwrap_or_else(|p| p.into_inner());
+        if present {
+            absent.remove(id);
+        } else {
+            absent.insert(id.clone());
+        }
+    }
+
+    fn present(&self) -> Vec<&MockDevice> {
+        let absent = self.absent.lock().unwrap_or_else(|p| p.into_inner());
+        self.devices
+            .iter()
+            .filter(|device| !absent.contains(&device.advertisement.id))
+            .collect()
+    }
+
     pub fn is_scanning(&self) -> bool {
         self.scanning.load(Ordering::SeqCst)
+    }
+}
+
+const BATTERY_SERVICE: Uuid = Uuid::from_u128(0x0000180f_0000_1000_8000_00805f9b34fb);
+
+fn battery_level(percent: u8) -> MockCharacteristic {
+    MockCharacteristic::new(
+        Uuid::from_u128(0x00002a19_0000_1000_8000_00805f9b34fb),
+        Properties {
+            read: true,
+            notify: true,
+            ..Properties::default()
+        },
+        vec![percent],
+    )
+}
+
+/// The advertisement of a device the OS holds.
+fn held(id: &str, name: &str, service: Uuid) -> Advertisement {
+    Advertisement {
+        id: DeviceId(id.into()),
+        name: Some(name.into()),
+        rssi: None,
+        services: vec![service],
+        manufacturer_data: BTreeMap::new(),
+        service_data: BTreeMap::new(),
+        connectable: true,
+        system_connected: true,
     }
 }
 
@@ -171,8 +239,8 @@ impl Adapter for MockAdapter {
             // Devices marked `system_connected` model a peer held by the OS: they do not
             // advertise and are only reachable through `connected`.
             let items = self
-                .devices
-                .iter()
+                .present()
+                .into_iter()
                 .filter(|device| !device.advertisement.system_connected)
                 .filter(|device| filter.matches(&device.advertisement))
                 .map(|device| self.discovered(device))
@@ -188,8 +256,8 @@ impl Adapter for MockAdapter {
     fn connected<'a>(&'a self, services: &'a [Uuid]) -> Operation<'a, Vec<DiscoveredDevice>> {
         Box::pin(async move {
             Ok(self
-                .devices
-                .iter()
+                .present()
+                .into_iter()
                 .filter(|device| device.advertisement.system_connected)
                 .filter(|device| {
                     device
@@ -232,6 +300,7 @@ impl Device for MockDeviceHandle {
             }
             let lease = self.connections.acquire(device.advertisement.id.clone())?;
             Ok(Box::new(MockConnection {
+                name: device.advertisement.name.clone(),
                 services: device.services.clone(),
                 lease: Some(lease),
             }) as Box<dyn Connection>)
@@ -240,11 +309,16 @@ impl Device for MockDeviceHandle {
 }
 
 struct MockConnection {
+    name: Option<String>,
     services: Vec<MockService>,
     lease: Option<Lease<DeviceId>>,
 }
 
 impl Connection for MockConnection {
+    fn device_name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
     fn services(&self) -> Operation<'_, Vec<Service<'_>>> {
         Box::pin(async move {
             if self.lease.is_none() {
@@ -296,6 +370,9 @@ impl Characteristic for MockCharacteristic {
         Box::pin(async move {
             if !self.properties.supports_write(mode) {
                 return Err(Error::new(ErrorKind::Unsupported, "unsupported write mode"));
+            }
+            if let Some(handler) = &self.write_handler {
+                return handler(value);
             }
             *self
                 .value

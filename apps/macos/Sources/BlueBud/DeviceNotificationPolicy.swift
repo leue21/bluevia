@@ -4,18 +4,21 @@ import BlueviaFFI
 struct DeviceNotificationPolicy {
     private var connected: Set<String>?
     private var announced: Set<String> = []
-    private var lastNoise: NoiseMode?
-    private var sessionReady = false
+    /// What each open control session reported so far, by device.
+    private var sessions: [String: Session] = [:]
 
-    mutating func beginSession() {
-        lastNoise = nil
-        sessionReady = false
+    private struct Session {
+        var noise: NoiseMode?
+        var ready = false
+    }
+
+    mutating func endSession(_ deviceID: String) {
+        sessions[deviceID] = nil
     }
 
     mutating func disconnected(_ deviceID: String) {
         announced.remove(deviceID)
-        lastNoise = nil
-        sessionReady = false
+        endSession(deviceID)
     }
 
     mutating func connections(_ groups: [DeviceGroup]) -> [DeviceNotification] {
@@ -33,12 +36,14 @@ struct DeviceNotificationPolicy {
 
     mutating func state(_ state: State, group: DeviceGroup) -> DeviceNotification? {
         guard state.link == .open else { return nil }
+        var session = sessions[group.id] ?? Session()
+        defer { sessions[group.id] = session }
         let mode = state.noise?.value.mode
-        let changed = mode != nil && lastNoise != nil && mode != lastNoise
-        if let mode { lastNoise = mode }
+        let changed = mode != nil && session.noise != nil && mode != session.noise
+        if let mode { session.noise = mode }
         // A successful feature reply confirms the control connection, including BLE.
-        if (state.battery != nil || state.noise != nil), !sessionReady {
-            sessionReady = true
+        if (state.battery != nil || state.noise != nil), !session.ready {
+            session.ready = true
             if announced.insert(group.id).inserted {
                 return Self.snapshot(group: group, state: state, reason: .connected)
             }
@@ -50,9 +55,7 @@ struct DeviceNotificationPolicy {
         -> DeviceNotification
     {
         let name = group.name ?? state?.model ?? "Headphones"
-        let percent = state?.battery?.value.parts
-            .filter { $0.known && $0.name != "case" && $0.percent <= 100 }
-            .map { Int($0.percent) }.min()
+        let reading = BatteryReading(parts: state?.battery?.value.parts ?? [], fallback: nil)
         let subtitle: String
         switch state?.noise?.value.mode {
         case .on: subtitle = "Noise Cancellation"
@@ -62,7 +65,7 @@ struct DeviceNotificationPolicy {
         }
         return DeviceNotification(
             deviceID: group.id, name: name, subtitle: subtitle,
-            symbol: name.hasPrefix("WH-") ? "headphones" : "earbuds",
-            batteryPercent: percent, reason: reason)
+            symbol: group.symbol,
+            batteryPercent: reading.map { Int($0.percent) }, reason: reason)
     }
 }

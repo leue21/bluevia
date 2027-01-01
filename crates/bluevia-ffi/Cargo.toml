@@ -20,7 +20,7 @@ bluevia-core.workspace = true
 bluevia-device = { workspace = true, features = ["tokio"] }
 bluevia-mock.workspace = true
 bluevia-bluest.workspace = true
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync"] }
 uniffi = { version = "0.33", features = ["cli"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

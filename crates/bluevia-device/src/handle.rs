@@ -10,7 +10,7 @@
 use crate::Context;
 use crate::classic::{self, ClassicDriver};
 use crate::drivers::opo::{self, OpoDriver};
-use crate::feature::{BatteryStatus, Capabilities, Feature, GestureTable, NoiseMode, NoiseStatus};
+use crate::feature::{BatteryStatus, Feature, GestureTable, NoiseMode, NoiseStatus};
 use crate::runner::{self, Answer, Job, Notice, Query};
 use crate::state::{Connection as Link, DeviceState, Shared, Subscription};
 use crate::time::{Timer, bounded};
@@ -72,6 +72,13 @@ impl DeviceHandle {
         }
     }
 
+    pub async fn equalizer(&self, target: Option<u8>) -> Result<(u8, &'static [&'static str])> {
+        match self.ask(Query::Equalizer(target)).await? {
+            Answer::Equalizer { current, presets } => Ok((current, presets)),
+            _ => Err(mismatch()),
+        }
+    }
+
     pub async fn gestures(&self) -> Result<GestureTable> {
         match self.ask(Query::Gestures).await? {
             Answer::Gestures(table) => Ok(table),
@@ -120,8 +127,11 @@ fn notices(shared: &Arc<Shared>, timer: &Arc<dyn Timer>) -> impl FnMut(Notice) +
     let (shared, timer) = (shared.clone(), timer.clone());
     move |notice| match notice {
         Notice::Report(report) => shared.update(|state| state.apply_report(report, timer.now())),
+        // Sent after every request; waking subscribers is only worth it for a change.
         Notice::Capabilities(capabilities) => {
-            shared.update(|state| state.capabilities = capabilities)
+            if shared.snapshot().capabilities != capabilities {
+                shared.update(|state| state.capabilities = capabilities)
+            }
         }
     }
 }
@@ -174,30 +184,16 @@ async fn drive_gatt(
         allow_writes: true,
     };
     let services = bounded(&**timer, limit, "service discovery", connection.services()).await?;
-    let features = |driver: &dyn Driver| -> Vec<Feature> {
-        [Feature::Battery, Feature::Noise, Feature::Gestures]
-            .into_iter()
-            .filter(|f| driver.offers(&services, *f))
-            .collect()
-    };
     if OpoDriver.offers(&services, Feature::Battery) {
         let profile = bluevia_opo::NoiseProfile::for_name(connection.device_name());
-        let capabilities = Capabilities {
-            features: features(&OpoDriver)
-                .into_iter()
-                .filter(|feature| {
-                    *feature != Feature::Noise || profile != bluevia_opo::NoiseProfile::Unknown
-                })
-                .collect(),
-            ..Capabilities::default()
-        };
+        let mut machine = opo::OpoMachine::with_noise_profile(limit, profile);
+        let capabilities = runner::Machine::capabilities(&machine).unwrap_or_default();
         let mut link = opo::open_link(&services, &cx).await?;
         shared.update(|state| {
             state.driver = Some(OpoDriver.name());
             state.capabilities = capabilities;
             state.connection = Link::Open;
         });
-        let mut machine = opo::OpoMachine::with_noise_profile(limit, profile);
         return runner::serve(
             &mut link,
             &mut machine,
@@ -211,7 +207,7 @@ async fn drive_gatt(
     if BATTERY_SERVICE.offers(&services, Feature::Battery) {
         shared.update(|state| {
             state.driver = Some(BATTERY_SERVICE.name());
-            state.capabilities.features = features(&BATTERY_SERVICE);
+            state.capabilities.features = vec![Feature::Battery];
             state.connection = Link::Open;
         });
         while let Some(job) = jobs.next().await {
@@ -253,10 +249,11 @@ pub fn open_classic(
             allow_writes: true,
         };
         let (driver, mut link) = match classic::open(&*adapter, &address, None, &cx).await {
-            Ok(classic::Opened::Headset) => {
-                let result =
-                    crate::drivers::headset::serve(&*adapter, &address, &cx, &mut jobs, &shared)
-                        .await;
+            Ok(classic::Opened::Headset { soundcore }) => {
+                let result = crate::drivers::headset::serve(
+                    &*adapter, &address, &cx, &mut jobs, &shared, soundcore,
+                )
+                .await;
                 jobs.close();
                 finish(&shared, result, Ok(()));
                 refuse_all(&mut jobs, closed).await;
@@ -277,6 +274,7 @@ pub fn open_classic(
         shared.update(|state| {
             state.driver = Some(driver.name());
             state.capabilities.features = features;
+            state.battery_needs_polling = driver.battery_needs_polling();
             state.connection = Link::Open;
         });
         let result = runner::serve(
@@ -297,7 +295,7 @@ pub fn open_classic(
 }
 
 fn classic_features(driver: &dyn ClassicDriver) -> Vec<Feature> {
-    [Feature::Battery, Feature::Noise, Feature::Gestures]
+    Feature::ALL
         .into_iter()
         .filter(|f| driver.offers(*f))
         .collect()

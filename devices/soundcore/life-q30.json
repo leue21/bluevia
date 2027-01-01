@@ -6,17 +6,17 @@
       "platform": "macos",
       "transport": "classic",
       "firmware": null,
-      "driver": "headset",
+      "driver": "soundcore",
       "status": "hardware-tested",
       "features": {
         "battery": "works",
         "charging": "not_tested",
-        "noise_cancellation": "not_tested",
-        "transparency": "not_tested",
+        "noise_cancellation": "works",
+        "transparency": "works",
         "volume": "not_tested",
         "shared_audio": "not_tested"
       },
-      "evidence": "CHANGELOG.md"
+      "evidence": "docs/protocols.md"
     }
   ]
 }

@@ -3,9 +3,10 @@ import XCTest
 @testable import BlueBud
 
 final class DeviceNotificationTests: XCTestCase {
-    private func group(connected: Bool = true, driver: String? = "sony") -> DeviceGroup {
+    private func group(connected: Bool = true, driver: String? = "sony",
+                       id: String = "test-headphones") -> DeviceGroup {
         DeviceGroup.grouped([DeviceEntry(
-            id: "test-headphones", name: "WH-1000XM5",
+            id: id, name: "WH-1000XM5",
             transport: driver == nil ? .ble : .classic,
             connected: connected, supported: true, rssi: nil, driver: driver)])[0]
     }
@@ -77,19 +78,52 @@ final class DeviceNotificationTests: XCTestCase {
         _ = policy.state(state(.on), group: group())
         XCTAssertNil(policy.state(state(.off, link: .closed), group: group()))
         policy.disconnected(group().id)
-        policy.beginSession()
         XCTAssertEqual(policy.state(state(.off), group: group())?.reason, .connected)
         XCTAssertNil(policy.state(state(.off, origin: .report), group: group()))
         _ = policy.connections([])
         XCTAssertEqual(policy.connections([group()]).count, 1)
     }
 
-    func testChangingSessionDoesNotCompareModesFromDifferentDevices() {
+    func testANewSessionDoesNotCompareItsModeWithThePreviousOne() {
         var policy = DeviceNotificationPolicy()
         _ = policy.state(state(.on), group: group())
-        policy.beginSession()
+        policy.endSession(group().id)
         XCTAssertNil(policy.state(state(.off), group: group()))
         XCTAssertEqual(policy.state(state(.on), group: group())?.reason, .noiseChanged)
+    }
+
+    func testOpenDevicesKeepSeparateModes() {
+        var policy = DeviceNotificationPolicy()
+        let second = group(id: "second-headphones")
+        XCTAssertEqual(policy.state(state(.on), group: group())?.reason, .connected)
+        XCTAssertEqual(policy.state(state(.off), group: second)?.reason, .connected)
+        // Interleaved reports of unchanged modes are not changes.
+        XCTAssertNil(policy.state(state(.on), group: group()))
+        XCTAssertNil(policy.state(state(.off), group: second))
+        policy.disconnected(second.id)
+        XCTAssertEqual(policy.state(state(.transparency), group: group())?.reason, .noiseChanged)
+    }
+
+    func testSimultaneousNotificationsWaitForEachOther() {
+        func note(_ id: String, _ battery: Int? = nil,
+                  _ reason: DeviceNotification.Reason = .connected) -> DeviceNotification {
+            DeviceNotification(deviceID: id, name: id, subtitle: "", symbol: "earbuds",
+                               batteryPercent: battery, reason: reason)
+        }
+        var queue = DeviceNotificationQueue()
+        XCTAssertTrue(queue.add(note("a")))
+        XCTAssertFalse(queue.add(note("b")))
+        XCTAssertFalse(queue.add(note("b", 10, .lowBattery)))
+        // The device on screen is updated in place, a waiting one before it is shown.
+        XCTAssertTrue(queue.add(note("a", nil, .noiseChanged)))
+        XCTAssertFalse(queue.refresh(note("b", 70)))
+        XCTAssertTrue(queue.refresh(note("a", 50)))
+        XCTAssertFalse(queue.refresh(note("a", 50)))
+        XCTAssertEqual(queue.current, note("a", 50, .noiseChanged))
+        XCTAssertEqual(queue.next(), note("b", 70))
+        XCTAssertEqual(queue.next(), note("b", 10, .lowBattery))
+        XCTAssertNil(queue.next())
+        XCTAssertTrue(queue.add(note("c")))
     }
 
     func testBatteryRingUsesLowestKnownEarphoneLevelAndExcludesTheCase() {

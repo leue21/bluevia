@@ -6,12 +6,9 @@ struct BlueBudApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            ContentView(model: model)
+            ContentView(model: model, audio: model.audio)
         } label: {
-            Image(nsImage: MenuBarIcon.image(
-                connected: model.groups.contains(where: \.connected),
-                battery: model.batteryTitle
-            ))
+            Image(nsImage: MenuBarIcon.image(for: model.menu))
         }
         .menuBarExtraStyle(.window)
     }

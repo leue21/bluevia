@@ -4,12 +4,14 @@
 
 BlueBud shows connected devices first. **My Devices** contains paired Classic
 and remembered devices that are offline. **Nearby** contains other BLE devices.
-Expand a device by name to open its controls. Only one control session is open
-at a time. Its noise picker shows the selected mode while awaiting confirmation.
+Expand a device by name to open its controls. Several devices can be open at
+once, each with its own connection and controls; collapsing a device keeps it
+open. The noise picker shows the selected mode while awaiting confirmation.
+If a device cannot be reached, its details say why and offer **Try Again**.
 **Device Information** contains model, firmware, driver and automatic opening
 preferences. Closing controls leaves Bluetooth audio connected.
 
-The speaker button selects a single output without changing the expanded device.
+The speaker button selects a single output without changing the open devices.
 A filled speaker marks the Mac’s default route, including active members of a
 Multi-Output Device. Apps with their own output selection can play elsewhere.
 When exactly two Bluetooth outputs are available, **Shared Audio** routes default
@@ -17,7 +19,7 @@ playback to both. Bluetooth latency can differ. Adjust each supported output’s
 volume by expanding its controls or while sharing.
 
 Turning sharing off returns to the previous individual headset, then falls back
-to the expanded headset, the last output explicitly selected in BlueBud or the
+to the headset opened or expanded last, the last output explicitly selected in BlueBud or the
 first available headset in the pair. BlueBud remembers that preference locally.
 For sharing managed by macOS, turning the switch off selects one headset and
 leaves the external Multi-Output Device intact. Quitting or losing a headset
@@ -32,12 +34,18 @@ supplies them. ANC controls require a compatible manufacturer driver.
 A row shows the lowest known earphone level or the macOS cached headset level.
 Expand for individual readings when available. Unknown case levels are hidden.
 Battery icons turn yellow below 20% and red below 10%. Charging shows a bolt.
+The menu bar shows the open device that plays the Mac’s audio, or else the one
+with the lowest level. The menu bar and device row show a bolt when either earbud
+reports charging. The percentage still shows the lowest earbud level. For an open OPPO or OnePlus
+Classic session, BlueBud refreshes charging flags about every five seconds.
+If the case closes and Bluetooth disconnects, live charging status is unavailable.
 Enable **Low Battery Alerts** in the ellipsis menu for one alert per device
-below 20%. Charging suppresses the alert. Recovery or disconnection resets it.
+when a noncharging earbud falls below 20%. Recovery or disconnection resets it.
 
 A capsule below the menu bar briefly shows the device name, noise mode, and a
 battery ring when supported headphones connect or a confirmed noise mode changes.
-It disappears after three seconds, never takes focus, and does not intercept
+Devices that connect together are shown one after another. It disappears after
+three seconds, never takes focus, and does not intercept
 clicks. Initial noise reads and repeated reports do not produce change alerts.
 The ring uses the lowest known earphone battery level, excluding the case;
 unknown battery is shown as a dash. It uses existing discovery/state updates and
@@ -60,7 +68,7 @@ Or build from source:
 ```sh
 ./build.sh                               # Rust library, bindings, app -> build/BlueBud.app
 open build/BlueBud.app                   # real Bluetooth; macOS asks for permission once
-open build/BlueBud.app --args --mock     # the demo device, no Bluetooth
+open build/BlueBud.app --args --mock     # three demo devices, no Bluetooth
 ```
 
 BlueBud is the app's name; the CLI and the libraries stay `bluevia`.
@@ -73,11 +81,20 @@ the bundle with `Resources/Info.plist` (menu-bar only, Bluetooth usage text). It
 with an installed Apple Development certificate, so the Bluetooth permission survives
 rebuilds, and ad hoc otherwise (`SIGN_IDENTITY` overrides). It is not notarized.
 
-Devices macOS connects show as connected within about 5 s (an OS query, no scan);
+Classic devices show as connected as soon as macOS reports them, BLE devices within
+about 5 s (an OS query, no scan). If an automatic opening fails, it is tried twice more;
 devices opened by hand are remembered and opened automatically when macOS connects them.
 Classic devices no bluevia driver serves are hidden.
 Connect Sony and other Classic headphones through macOS Bluetooth or Sound first;
 BlueBud opens their control channel after macOS establishes the connection.
+
+The Rust `DeviceManager` decides which devices are open, retried and grouped.
+The app presents that: `DeviceSession` is one open device, `AppModel` the device
+list and notifications, `AudioModel` routing and volume, and
+`DevicePreferences` what is stored. Views observe only
+what they show, and repeated readings with unchanged values redraw nothing.
+In Rust, one IOBluetooth thread serves all Classic devices. It sleeps until a
+request or callback arrives and connects different devices side by side.
 
 Device grouping is resolved by `bluevia-device::identity` in Rust, shared with
 `bluevia devices`. Profile rules link Sony `LE_WH-…` / `LE_WF-…` aliases to a
@@ -114,3 +131,34 @@ yourself and paste the reviewed results if desired.
 
 The menu also links to **Device Compatibility…** and **Request Device Support…**
 for devices that never appear. See the [contributor guide](../../CONTRIBUTING.md).
+
+## Experimental earbud controls
+
+Expand OPPO Enco Air4 or OnePlus Nord Buds 4 to read the current hardware
+preset automatically. Select a different preset to change
+the earbuds’ sound. Use the refresh button after changes from another app.
+A failed confirmation leaves the current setting unknown. Read it again
+before trying another change.
+
+| Model | Expected presets |
+| --- | --- |
+| OPPO Enco Air4 | Original Sound, Bass Boost, Clear Vocals |
+| OnePlus Nord Buds 4 | Balanced, Serenade, Bass Mode |
+
+Preset writes and names still need comparison with HeyMelody on hardware.
+Custom curves and BassWave are outside this first implementation.
+
+**Touch Controls** reads the earbud assignments, including the side and call
+context. The list is read-only. Some gesture codes have provisional labels.
+
+## Soundcore noise control
+
+On a connected Life Q30, choose **Cancellation**, **Transparency** or **Off**
+under **Noise Control**. BlueBud checks the mode reported by the headphones
+after each change. Other Soundcore profiles are read-only. The control
+connection stays open while the device is open in BlueBud.
+
+BlueBud can request the current noise mode on
+[listed Soundcore models](../../docs/protocols.md#experimental-soundcore-profiles)
+when connected under a recognized name with the Bluetooth serial service.
+Battery readings continue to come from macOS.

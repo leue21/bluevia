@@ -45,6 +45,7 @@
             "enum": [
               "sony",
               "opo",
+              "soundcore",
               "headset",
               "battery_service",
               "unknown"

@@ -1,18 +1,26 @@
 //! IOBluetooth on macOS. All IOBluetooth objects live on one worker thread, which also runs
 //! a run loop; the process must also service its main run loop for native callbacks.
 //! Async callers talk to the worker through commands and replies.
+//!
+//! The worker never waits for one device while another needs it: service queries and
+//! channel opens are [`Task`]s that advance when a callback arrives, side by side for
+//! different devices and in order for the same one. Between commands and callbacks the
+//! thread sleeps.
 
-use crate::sync::{Answer, Inbox, Reply, reply};
+use crate::sync::{Answer, Inbox, Lanes, Reply, reply};
 use bluevia_core::classic::{ClassicAdapter, ClassicDevice, HeadsetLevels};
 use bluevia_core::link::ByteLink;
 use bluevia_core::{Error, ErrorKind, Operation, Result, Uuid};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
+use objc2_core_foundation::{
+    CFRetained, CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, kCFRunLoopDefaultMode,
+};
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop, NSString};
 use objc2_io_bluetooth::{
     IOBluetoothDevice, IOBluetoothRFCOMMChannel, IOBluetoothRFCOMMChannelDelegate,
-    IOBluetoothSDPUUID,
+    IOBluetoothSDPServiceRecord, IOBluetoothSDPUUID,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -20,8 +28,10 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// How long one run-loop turn may block between command checks.
+/// How long one main run-loop turn may block between checks of a CLI task.
 const TURN: Duration = Duration::from_millis(20);
+/// How long the worker sleeps without commands, callbacks or deadlines.
+const IDLE: Duration = Duration::from_secs(60);
 /// Bound for an SDP query issued by the worker.
 const SDP_LIMIT: Duration = Duration::from_secs(20);
 /// Bound for an RFCOMM channel to open (Open Sound Connect uses the same).
@@ -51,6 +61,7 @@ define_class!(
             status: i32,
         ) {
             *self.ivars().opened.lock().unwrap() = Some(status);
+            worker().wake();
         }
 
         #[unsafe(method(rfcommChannelData:data:length:))]
@@ -100,6 +111,7 @@ define_class!(
         #[unsafe(method(sdpQueryComplete:status:))]
         fn sdp_query_complete(&self, _device: Option<&IOBluetoothDevice>, status: i32) {
             *self.ivars().lock().unwrap() = Some(status);
+            worker().wake();
         }
     }
 );
@@ -128,7 +140,7 @@ enum Command {
     Open {
         address: String,
         service: Uuid,
-        reply: Reply<Result<(u64, Arc<Inbox>)>>,
+        reply: Reply<Result<RfcommLink>>,
     },
     Write {
         link: u64,
@@ -144,7 +156,7 @@ enum Command {
 struct OpenLink {
     channel: Retained<IOBluetoothRFCOMMChannel>,
     /// Kept alive while the channel may call it.
-    _delegate: Retained<RfcommDelegate>,
+    delegate: Retained<RfcommDelegate>,
     device: Retained<IOBluetoothDevice>,
     inbox: Arc<Inbox>,
     /// Whether opening created the baseband connection, which closing then ends.
@@ -152,30 +164,132 @@ struct OpenLink {
     mtu: usize,
 }
 
-fn worker() -> &'static Sender<Command> {
-    static WORKER: OnceLock<Sender<Command>> = OnceLock::new();
+/// The worker thread's command queue and the means to wake its run loop.
+struct Worker {
+    commands: Sender<Command>,
+    alarm: Alarm,
+}
+
+impl Worker {
+    fn post(&self, command: Command) -> Result<()> {
+        self.commands.send(command).map_err(|_| stopped())?;
+        self.wake();
+        Ok(())
+    }
+
+    /// Ends the worker's current or next sleep. Callable from any thread; a wake-up sent
+    /// while the worker is busy is kept until it sleeps.
+    fn wake(&self) {
+        self.alarm.source.signal();
+        self.alarm.run_loop.wake_up();
+    }
+}
+
+struct Alarm {
+    run_loop: CFRetained<CFRunLoop>,
+    source: CFRetained<CFRunLoopSource>,
+}
+
+// SAFETY: run loops and run-loop sources are reference-counted atomically, and other
+// threads only call CFRunLoopSourceSignal and CFRunLoopWakeUp, which are thread-safe.
+unsafe impl Send for Alarm {}
+// SAFETY: as above; `Alarm` offers no other access to its fields.
+unsafe impl Sync for Alarm {}
+
+impl Alarm {
+    /// An alarm for the current thread's run loop.
+    fn install() -> Self {
+        unsafe extern "C-unwind" fn perform(_: *mut c_void) {}
+        let mut context = CFRunLoopSourceContext {
+            version: 0,
+            info: std::ptr::null_mut(),
+            retain: None,
+            release: None,
+            copyDescription: None,
+            equal: None,
+            hash: None,
+            schedule: None,
+            cancel: None,
+            perform: Some(perform),
+        };
+        // SAFETY: `context` is a valid version 0 context for the call, which copies it;
+        // its only callback ignores its argument.
+        let source = unsafe { CFRunLoopSource::new(None, 0, &mut context) }
+            .expect("creating the worker's run-loop source");
+        let run_loop = CFRunLoop::current().expect("every thread has a run loop");
+        // SAFETY: reading an immutable framework constant.
+        run_loop.add_source(Some(&source), unsafe { kCFRunLoopDefaultMode });
+        Self { run_loop, source }
+    }
+}
+
+fn worker() -> &'static Worker {
+    static WORKER: OnceLock<Worker> = OnceLock::new();
     WORKER.get_or_init(|| {
-        let (sender, receiver) = mpsc::channel();
+        let (commands, receiver) = mpsc::channel();
+        let (ready, alarm) = mpsc::channel();
         std::thread::Builder::new()
             .name("bluevia-iobluetooth".into())
-            .spawn(move || run(receiver))
+            .spawn(move || {
+                let _ = ready.send(Alarm::install());
+                run(receiver);
+            })
             .expect("spawning the IOBluetooth worker thread");
-        sender
+        let alarm = alarm.recv().expect("the IOBluetooth worker starts");
+        Worker { commands, alarm }
     })
 }
 
 fn run(commands: Receiver<Command>) {
-    let mut links: HashMap<u64, OpenLink> = HashMap::new();
-    let mut next_id = 1u64;
+    let mut links = Links::default();
+    let mut tasks: Lanes<Task> = Lanes::default();
     loop {
-        loop {
-            match commands.try_recv() {
-                Ok(command) => handle(command, &mut links, &mut next_id),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return,
+        // IOBluetooth returns autoreleased objects; without a pool per turn this thread
+        // would keep every one of them until the process ends.
+        let running = autoreleasepool(|_| {
+            loop {
+                match commands.try_recv() {
+                    Ok(command) => handle(command, &mut links, &mut tasks),
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => return false,
+                }
             }
+            let now = Instant::now();
+            tasks.advance(|task| task.advance(&mut links, now));
+            let sleep = tasks
+                .iter()
+                .filter_map(Task::deadline)
+                .min()
+                .map_or(IDLE, |at| at.saturating_duration_since(Instant::now()));
+            // Returns early after any callback or `Worker::wake`.
+            // SAFETY: reading an immutable framework constant.
+            let mode = unsafe { kCFRunLoopDefaultMode };
+            CFRunLoop::run_in_mode(mode, sleep.as_secs_f64(), true);
+            true
+        });
+        if !running {
+            return;
         }
-        turn(TURN);
+    }
+}
+
+/// The open RFCOMM channels by ID.
+#[derive(Default)]
+struct Links {
+    open: HashMap<u64, OpenLink>,
+    last_id: u64,
+}
+
+impl Links {
+    fn add(&mut self, link: OpenLink) -> RfcommLink {
+        self.last_id += 1;
+        let inbox = link.inbox.clone();
+        self.open.insert(self.last_id, link);
+        RfcommLink {
+            id: self.last_id,
+            inbox,
+            closed: false,
+        }
     }
 }
 
@@ -192,7 +306,7 @@ pub fn with_main_run_loop<T: Send + 'static>(task: impl FnOnce() -> T + Send + '
         .spawn(task)
         .expect("spawning the CLI task");
     while !task.is_finished() {
-        turn(TURN);
+        autoreleasepool(|_| turn(TURN));
     }
     task.join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -210,7 +324,7 @@ fn turn(limit: Duration) {
     }
 }
 
-fn handle(command: Command, links: &mut HashMap<u64, OpenLink>, next_id: &mut u64) {
+fn handle(command: Command, links: &mut Links, tasks: &mut Lanes<Task>) {
     match command {
         Command::Paired(reply) => reply.send(paired()),
         Command::HeadsetBattery(address, reply) => {
@@ -225,28 +339,291 @@ fn handle(command: Command, links: &mut HashMap<u64, OpenLink>, next_id: &mut u6
             address,
             service,
             reply,
-        } => reply.send(device(&address).and_then(|d| channel_id(&d, service))),
+        } => tasks.push(
+            address.clone(),
+            Task::new(address, service, Goal::Channel(reply)),
+        ),
         Command::Open {
             address,
             service,
             reply,
-        } => reply.send(open(&address, service).map(|link| {
-            let id = *next_id;
-            *next_id += 1;
-            let inbox = link.inbox.clone();
-            links.insert(id, link);
-            (id, inbox)
-        })),
-        Command::Write { link, bytes, reply } => reply.send(match links.get(&link) {
+        } => tasks.push(
+            address.clone(),
+            Task::new(address, service, Goal::Open(reply)),
+        ),
+        Command::Write { link, bytes, reply } => reply.send(match links.open.get(&link) {
             Some(open) => write(open, &bytes),
             None => Err(closed()),
         }),
         Command::Close { link, reply } => {
-            let result = links.remove(&link).map_or(Ok(()), close);
+            let result = links.open.remove(&link).map_or(Ok(()), close);
             if let Some(reply) = reply {
                 reply.send(result);
             }
         }
+    }
+}
+
+/// An operation that waits for the device: a service lookup or a channel open.
+struct Task {
+    address: String,
+    service: Uuid,
+    goal: Goal,
+    stage: Stage,
+}
+
+enum Goal {
+    Channel(Reply<Result<Option<u8>>>),
+    Open(Reply<Result<RfcommLink>>),
+}
+
+enum Stage {
+    Queued,
+    /// An SDP query is running.
+    Querying {
+        target: Target,
+        waiter: Retained<SdpWaiter>,
+        deadline: Instant,
+    },
+    /// The RFCOMM channel is opening.
+    Opening {
+        target: Target,
+        opening: Opening,
+        deadline: Instant,
+    },
+}
+
+struct Target {
+    device: Retained<IOBluetoothDevice>,
+    /// Whether the baseband connection existed before this task.
+    was_connected: bool,
+}
+
+struct Opening {
+    channel: Retained<IOBluetoothRFCOMMChannel>,
+    channel_id: u8,
+    delegate: Retained<RfcommDelegate>,
+    inbox: Arc<Inbox>,
+}
+
+impl Task {
+    fn new(address: String, service: Uuid, goal: Goal) -> Self {
+        Self {
+            address,
+            service,
+            goal,
+            stage: Stage::Queued,
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        match self.stage {
+            Stage::Queued => None,
+            Stage::Querying { deadline, .. } | Stage::Opening { deadline, .. } => Some(deadline),
+        }
+    }
+
+    /// Whether the caller stopped waiting, such as after its own timeout.
+    fn abandoned(&self) -> bool {
+        match &self.goal {
+            Goal::Channel(reply) => reply.abandoned(),
+            Goal::Open(reply) => reply.abandoned(),
+        }
+    }
+
+    fn fail(self, error: Error) {
+        match self.goal {
+            Goal::Channel(reply) => reply.send(Err(error)),
+            Goal::Open(reply) => reply.send(Err(error)),
+        }
+    }
+
+    /// Goes as far as possible without waiting; `None` once the caller was answered.
+    fn advance(mut self, links: &mut Links, now: Instant) -> Option<Self> {
+        match std::mem::replace(&mut self.stage, Stage::Queued) {
+            Stage::Queued => self.start(now),
+            Stage::Querying {
+                target,
+                waiter,
+                deadline,
+            } => {
+                let status = *waiter.ivars().lock().unwrap();
+                match status {
+                    None if now < deadline => {
+                        self.stage = Stage::Querying {
+                            target,
+                            waiter,
+                            deadline,
+                        };
+                        Some(self)
+                    }
+                    None => {
+                        // The query may still complete later and call its target.
+                        std::mem::forget(waiter);
+                        let error = Error::new(ErrorKind::Timeout, "SDP query did not complete");
+                        self.fail_open(&target, error)
+                    }
+                    Some(0) => self.queried(target, now),
+                    Some(status) => self.fail_open(&target, io_error("SDP query", status)),
+                }
+            }
+            Stage::Opening {
+                target,
+                opening,
+                deadline,
+            } => {
+                let status = *opening.delegate.ivars().opened.lock().unwrap();
+                match status {
+                    None if now < deadline => {
+                        self.stage = Stage::Opening {
+                            target,
+                            opening,
+                            deadline,
+                        };
+                        Some(self)
+                    }
+                    Some(0) => {
+                        self.opened(target, opening, links);
+                        None
+                    }
+                    failed => {
+                        close_channel(&opening.channel, opening.delegate);
+                        let id = opening.channel_id;
+                        let error = match failed {
+                            Some(status) => {
+                                io_error(&format!("opening RFCOMM channel {id}"), status)
+                            }
+                            None => Error::new(
+                                ErrorKind::Timeout,
+                                format!(
+                                    "RFCOMM channel {id} did not open within {}s",
+                                    OPEN_LIMIT.as_secs()
+                                ),
+                            ),
+                        };
+                        self.fail_open(&target, error)
+                    }
+                }
+            }
+        }
+    }
+
+    fn start(mut self, now: Instant) -> Option<Self> {
+        if self.abandoned() {
+            return None;
+        }
+        let device = match device(&self.address) {
+            Ok(device) => device,
+            Err(error) => {
+                self.fail(error);
+                return None;
+            }
+        };
+        if let Goal::Channel(_) = self.goal {
+            match cached_channel(&device, self.service) {
+                Ok(None) => {}
+                Ok(Some(channel)) => {
+                    self.answer_channel(Ok(channel));
+                    return None;
+                }
+                Err(error) => {
+                    self.fail(error);
+                    return None;
+                }
+            }
+        }
+        // For an open: a cached record can outlive the remote serial service's connection
+        // state. Apple recommends a fresh SDP query before opening; Enco Air4 opens after
+        // this refresh.
+        // SAFETY: plain getter on a valid device object.
+        let was_connected = unsafe { device.isConnected() };
+        let target = Target {
+            device,
+            was_connected,
+        };
+        match start_query(&target.device) {
+            Ok(waiter) => {
+                self.stage = Stage::Querying {
+                    target,
+                    waiter,
+                    deadline: now + SDP_LIMIT,
+                };
+                Some(self)
+            }
+            Err(error) => self.fail_open(&target, error),
+        }
+    }
+
+    /// The fresh service records arrived.
+    fn queried(mut self, target: Target, now: Instant) -> Option<Self> {
+        let found = cached_channel(&target.device, self.service);
+        if let Goal::Channel(_) = self.goal {
+            self.answer_channel(found.map(Option::flatten));
+            return None;
+        }
+        if self.abandoned() {
+            end_connection_if_ours(&target.device, target.was_connected);
+            return None;
+        }
+        let opening = match found.map(Option::flatten) {
+            Ok(Some(channel_id)) => start_open(&target.device, channel_id),
+            Ok(None) => Err(Error::new(
+                ErrorKind::NotFound,
+                format!(
+                    "the device offers no RFCOMM channel for service {}",
+                    self.service
+                ),
+            )),
+            Err(error) => Err(error),
+        };
+        match opening {
+            Ok(opening) => {
+                self.stage = Stage::Opening {
+                    target,
+                    opening,
+                    deadline: now + OPEN_LIMIT,
+                };
+                Some(self)
+            }
+            Err(error) => self.fail_open(&target, error),
+        }
+    }
+
+    fn opened(self, target: Target, opening: Opening, links: &mut Links) {
+        // SAFETY: plain getter on the open channel.
+        let mtu = usize::from(unsafe { opening.channel.getMTU() }).max(1);
+        let link = OpenLink {
+            channel: opening.channel,
+            delegate: opening.delegate,
+            device: target.device,
+            inbox: opening.inbox,
+            opened_connection: !target.was_connected,
+            mtu,
+        };
+        let abandoned = self.abandoned();
+        match self.goal {
+            // Nobody would ever close it.
+            _ if abandoned => {
+                let _ = close(link);
+            }
+            Goal::Open(reply) => reply.send(Ok(links.add(link))),
+            Goal::Channel(_) => unreachable!("a lookup never opens a channel"),
+        }
+    }
+
+    fn answer_channel(self, channel: Result<Option<u8>>) {
+        if let Goal::Channel(reply) = self.goal {
+            reply.send(channel);
+        }
+    }
+
+    /// Fails the task; a failed open leaves no connection of its own behind.
+    fn fail_open(self, target: &Target, error: Error) -> Option<Self> {
+        if let Goal::Open(_) = self.goal {
+            end_connection_if_ours(&target.device, target.was_connected);
+        }
+        self.fail(error);
+        None
     }
 }
 
@@ -334,87 +711,76 @@ fn sdp_uuid(service: Uuid) -> Result<Retained<IOBluetoothSDPUUID>> {
         .ok_or_else(|| Error::new(ErrorKind::Backend, "could not create an SDP UUID"))
 }
 
+fn service_record(
+    device: &IOBluetoothDevice,
+    service: Uuid,
+) -> Result<Option<Retained<IOBluetoothSDPServiceRecord>>> {
+    let uuid = sdp_uuid(service)?;
+    if service != bluevia_core::classic::SERIAL_PORT {
+        // SAFETY: the retained UUID is valid for this cached lookup.
+        return Ok(unsafe { device.getServiceRecordForUUID(Some(&uuid)) });
+    }
+    // macOS also matches SPP in a vendor record's profile descriptors (Q30 OTA1).
+    // Require the serial service class itself, regardless of channel numbering.
+    // SAFETY: cached service array read on the Bluetooth worker thread.
+    let Some(records) = (unsafe { device.services() }) else {
+        return Ok(None);
+    };
+    for object in records.iter() {
+        let Ok(record) = object.downcast::<IOBluetoothSDPServiceRecord>() else {
+            continue;
+        };
+        // SAFETY: read ServiceClassIDList on a checked record and compare retained UUIDs.
+        let matches = unsafe {
+            record
+                .getAttributeDataElement(0x0001)
+                .and_then(|element| element.getUUIDValue())
+                .is_some_and(|class| class.isEqualToUUID(Some(&uuid)))
+        };
+        if matches {
+            return Ok(Some(record));
+        }
+    }
+    Ok(None)
+}
+
 /// The services among `services` that the cached SDP records list. No query.
 fn cached(device: &IOBluetoothDevice, services: &[Uuid]) -> Result<Vec<Uuid>> {
     let mut found = Vec::new();
     for service in services {
-        let uuid = sdp_uuid(*service)?;
-        // SAFETY: a valid SDP UUID; reads the cached records only and returns nil when none
-        // matches.
-        if unsafe { device.getServiceRecordForUUID(Some(&uuid)) }.is_some() {
+        if service_record(device, *service)?.is_some() {
             found.push(*service);
         }
     }
     Ok(found)
 }
 
-/// The RFCOMM channel of `service`, from the cached SDP records or, if absent there, from a
-/// fresh SDP query.
-fn channel_id(device: &IOBluetoothDevice, service: Uuid) -> Result<Option<u8>> {
-    let uuid = sdp_uuid(service)?;
-    // SAFETY: a valid SDP UUID; returns nil when no cached record matches.
-    let mut record = unsafe { device.getServiceRecordForUUID(Some(&uuid)) };
-    if record.is_none() {
-        query_sdp(device)?;
-        // SAFETY: as above, after the query refreshed the cached records.
-        record = unsafe { device.getServiceRecordForUUID(Some(&uuid)) };
-    }
-    let Some(record) = record else {
+/// The RFCOMM channel of `service` in the cached SDP records: `None` without a record,
+/// `Some(None)` for a record without a channel. No query.
+fn cached_channel(device: &IOBluetoothDevice, service: Uuid) -> Result<Option<Option<u8>>> {
+    let Some(record) = service_record(device, service)? else {
         return Ok(None);
     };
     let mut channel = 0u8;
     // SAFETY: `channel` is a valid, writable channel-ID location for the call.
     let status = unsafe { record.getRFCOMMChannelID(&mut channel) };
-    Ok((status == 0).then_some(channel))
+    Ok(Some((status == 0).then_some(channel)))
 }
 
-fn query_sdp(device: &IOBluetoothDevice) -> Result<()> {
+/// Starts an SDP query; the returned waiter must outlive it.
+fn start_query(device: &IOBluetoothDevice) -> Result<Retained<SdpWaiter>> {
     let waiter = SdpWaiter::new();
     let target: &AnyObject = &waiter;
-    // SAFETY: `waiter` implements `sdpQueryComplete:status:` and stays alive until the
-    // completion arrives or the wait below gives up.
+    // SAFETY: `waiter` implements `sdpQueryComplete:status:`; the task keeps it alive until
+    // the completion arrives and leaks it if that never happens.
     let status = unsafe { device.performSDPQuery(Some(target)) };
     if status != 0 {
         return Err(io_error("SDP query", status));
     }
-    let deadline = Instant::now() + SDP_LIMIT;
-    while waiter.ivars().lock().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            return Err(Error::new(ErrorKind::Timeout, "SDP query did not complete"));
-        }
-        turn(TURN);
-    }
-    match *waiter.ivars().lock().unwrap() {
-        Some(0) | None => Ok(()),
-        Some(status) => Err(io_error("SDP query", status)),
-    }
+    Ok(waiter)
 }
 
-fn open(address: &str, service: Uuid) -> Result<OpenLink> {
-    let device = device(address)?;
-    // SAFETY: plain getter on a valid device object.
-    let was_connected = unsafe { device.isConnected() };
-    let result = open_on(&device, service, was_connected);
-    if result.is_err() {
-        end_connection_if_ours(&device, was_connected);
-    }
-    result
-}
-
-fn open_on(
-    device: &Retained<IOBluetoothDevice>,
-    service: Uuid,
-    was_connected: bool,
-) -> Result<OpenLink> {
-    // A cached record can outlive the remote serial service's connection state. Apple
-    // recommends a fresh SDP query before opening; Enco Air4 opens after this refresh.
-    query_sdp(device)?;
-    let Some(channel_id) = channel_id(device, service)? else {
-        return Err(Error::new(
-            ErrorKind::NotFound,
-            format!("the device offers no RFCOMM channel for service {service}"),
-        ));
-    };
+fn start_open(device: &IOBluetoothDevice, channel_id: u8) -> Result<Opening> {
     let inbox = Arc::new(Inbox::default());
     let delegate = RfcommDelegate::new(inbox.clone());
     let delegate_object: &AnyObject = &delegate;
@@ -422,7 +788,7 @@ fn open_on(
     // The asynchronous open: on current macOS the synchronous one fails with kIOReturnError
     // even on channels that open asynchronously (observed on a WH-1000XM5).
     // SAFETY: `channel` is a valid out-location; `delegate` implements the RFCOMM delegate
-    // protocol and is kept alive in the returned link, or until the channel is closed below.
+    // protocol and is kept alive with the channel until that is closed.
     let status = unsafe {
         device.openRFCOMMChannelAsync_withChannelID_delegate(
             Some(&mut channel),
@@ -433,42 +799,11 @@ fn open_on(
     let Some(channel) = channel.filter(|_| status == 0) else {
         return Err(io_error("starting to open the RFCOMM channel", status));
     };
-    let deadline = Instant::now() + OPEN_LIMIT;
-    let opened = loop {
-        if let Some(status) = *delegate.ivars().opened.lock().unwrap() {
-            break Ok(status);
-        }
-        if Instant::now() >= deadline {
-            break Err(());
-        }
-        turn(TURN);
-    };
-    match opened {
-        Ok(0) => {}
-        failed => {
-            // SAFETY: closing the channel object this call created, on the worker thread.
-            unsafe { channel.closeChannel() };
-            return Err(match failed {
-                Ok(status) => io_error(&format!("opening RFCOMM channel {channel_id}"), status),
-                Err(()) => Error::new(
-                    ErrorKind::Timeout,
-                    format!(
-                        "RFCOMM channel {channel_id} did not open within {}s",
-                        OPEN_LIMIT.as_secs()
-                    ),
-                ),
-            });
-        }
-    }
-    // SAFETY: plain getter on the open channel.
-    let mtu = usize::from(unsafe { channel.getMTU() }).max(1);
-    Ok(OpenLink {
+    Ok(Opening {
         channel,
-        _delegate: delegate,
-        device: device.clone(),
+        channel_id,
+        delegate,
         inbox,
-        opened_connection: !was_connected,
-        mtu,
     })
 }
 
@@ -488,9 +823,17 @@ fn write(link: &OpenLink, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Closes the channel. Channels do not retain their delegate and may still call it
+/// afterwards, from another thread, so the small delegate object is never freed.
+fn close_channel(channel: &IOBluetoothRFCOMMChannel, delegate: Retained<RfcommDelegate>) -> i32 {
+    // SAFETY: closing a channel object owned by this thread.
+    let status = unsafe { channel.closeChannel() };
+    std::mem::forget(delegate);
+    status
+}
+
 fn close(link: OpenLink) -> Result<()> {
-    // SAFETY: closing an open channel object owned by this thread.
-    let status = unsafe { link.channel.closeChannel() };
+    let status = close_channel(&link.channel, link.delegate);
     link.inbox.close();
     end_connection_if_ours(&link.device, !link.opened_connection);
     if status == 0 {
@@ -516,7 +859,7 @@ fn stopped() -> Error {
 
 async fn ask<T>(make: impl FnOnce(Reply<Result<T>>) -> Command) -> Result<T> {
     let (sender, answer): (_, Answer<Result<T>>) = reply();
-    worker().send(make(sender)).map_err(|_| stopped())?;
+    worker().post(make(sender))?;
     answer.receive().await.unwrap_or_else(|| Err(stopped()))
 }
 
@@ -567,17 +910,13 @@ impl ClassicAdapter for IoBluetoothAdapter {
     ) -> Operation<'a, Box<dyn ByteLink>> {
         let address = address.to_owned();
         Box::pin(async move {
-            let (id, inbox) = ask(move |reply| Command::Open {
+            let link = ask(move |reply| Command::Open {
                 address,
                 service,
                 reply,
             })
             .await?;
-            Ok(Box::new(RfcommLink {
-                id,
-                inbox,
-                closed: false,
-            }) as Box<dyn ByteLink>)
+            Ok(Box::new(link) as Box<dyn ByteLink>)
         })
     }
 }
@@ -612,7 +951,7 @@ impl ByteLink for RfcommLink {
 impl Drop for RfcommLink {
     fn drop(&mut self) {
         if !self.closed {
-            let _ = worker().send(Command::Close {
+            let _ = worker().post(Command::Close {
                 link: self.id,
                 reply: None,
             });

@@ -5,7 +5,7 @@
 //! close the channel. Nothing is sent before a service is found.
 
 use crate::Context;
-use crate::drivers::headset;
+use crate::drivers::{headset, soundcore};
 use crate::feature::{BatteryStatus, Feature, NoiseMode, NoiseStatus};
 use crate::time::bounded;
 use bluevia_core::classic::ClassicAdapter;
@@ -27,6 +27,12 @@ pub trait ClassicDriver: Sync {
     fn services(&self) -> Vec<Uuid>;
 
     fn offers(&self, feature: Feature) -> bool;
+
+    /// Whether the device leaves changes to its battery unreported, so that a live view has
+    /// to ask again from time to time.
+    fn battery_needs_polling(&self) -> bool {
+        false
+    }
 
     /// A fresh session for a long-lived link (see [`crate::handle`]).
     fn machine(&self, limit: std::time::Duration) -> Box<dyn crate::runner::Machine>;
@@ -69,7 +75,7 @@ pub async fn battery(
     cx: &Context<'_>,
 ) -> Finished<BatteryStatus> {
     let (driver, mut link) = match open(adapter, address, Feature::Battery, cx).await {
-        Ok(Opened::Headset) => {
+        Ok(Opened::Headset { .. }) => {
             return Finished {
                 result: headset::headset_battery(adapter, address, cx).await,
                 cleanup: Ok(()),
@@ -90,7 +96,10 @@ pub async fn noise(
     cx: &Context<'_>,
 ) -> Finished<NoiseStatus> {
     let (driver, mut link) = match open(adapter, address, Feature::Noise, cx).await {
-        Ok(Opened::Headset) => return failed(headset::unsupported()),
+        Ok(Opened::Headset { soundcore: Some(_) }) => {
+            return soundcore::noise(adapter, address, requested, cx).await;
+        }
+        Ok(Opened::Headset { .. }) => return failed(headset::unsupported()),
         Ok(Opened::Rfcomm(driver, link)) => (driver, link),
         Err(error) => return failed(error),
     };
@@ -99,7 +108,7 @@ pub async fn noise(
     Finished { result, cleanup }
 }
 
-fn failed<T>(error: Error) -> Finished<T> {
+pub(crate) fn failed<T>(error: Error) -> Finished<T> {
     Finished {
         result: Err(error),
         cleanup: Ok(()),
@@ -107,7 +116,7 @@ fn failed<T>(error: Error) -> Finished<T> {
 }
 
 pub(crate) enum Opened {
-    Headset,
+    Headset { soundcore: Option<Feature> },
     Rfcomm(&'static dyn ClassicDriver, Box<dyn ByteLink>),
 }
 
@@ -123,6 +132,7 @@ pub(crate) async fn cached_services(
         .into_iter()
         .flat_map(|d| d.services())
         .chain(headset::services())
+        .chain([soundcore::SPP])
         .collect();
     bounded(
         timer,
@@ -131,6 +141,15 @@ pub(crate) async fn cached_services(
         adapter.cached_services(address, &services),
     )
     .await
+}
+
+pub(crate) fn named_driver(cached: &[Uuid], name: Option<&str>) -> Option<&'static str> {
+    match cached_driver(cached) {
+        Some(headset::DRIVER) if soundcore::control(cached, name).is_some() => {
+            Some(soundcore::DRIVER)
+        }
+        driver => driver,
+    }
 }
 
 pub(crate) fn cached_driver(cached: &[Uuid]) -> Option<&'static str> {
@@ -157,11 +176,18 @@ pub(crate) async fn open(
     feature: impl Into<Option<Feature>>,
     cx: &Context<'_>,
 ) -> Result<Opened> {
+    let feature = feature.into();
     let cached = cached_services(adapter, address, cx.timer, cx.limit).await?;
     if cached_driver(&cached) == Some(headset::DRIVER) {
-        return Ok(Opened::Headset);
+        let soundcore = if feature != Some(Feature::Battery) && cached.contains(&soundcore::SPP) {
+            paired_device(adapter, address, cx)
+                .await?
+                .and_then(|device| soundcore::control(&cached, device.name.as_deref()))
+        } else {
+            None
+        };
+        return Ok(Opened::Headset { soundcore });
     }
-    let feature = feature.into();
     let mut looked_for = Vec::new();
     let candidates: Vec<_> = drivers()
         .into_iter()
@@ -187,12 +213,9 @@ pub(crate) async fn open(
         )
         .await?;
         if channel.is_some() {
-            let paired =
-                bounded(cx.timer, cx.limit, "list paired devices", adapter.paired()).await?;
-            let driver = paired
-                .iter()
-                .find(|device| device.address == address)
-                .and_then(|device| driver.for_device(device))
+            let driver = paired_device(adapter, address, cx)
+                .await?
+                .and_then(|device| driver.for_device(&device))
                 .unwrap_or(driver);
             let link = bounded(
                 cx.timer,
@@ -214,7 +237,16 @@ pub(crate) async fn open(
     ))
 }
 
-async fn close(link: &mut dyn ByteLink, cx: &Context<'_>) -> Result<()> {
+pub(crate) async fn paired_device(
+    adapter: &dyn ClassicAdapter,
+    address: &str,
+    cx: &Context<'_>,
+) -> Result<Option<bluevia_core::classic::ClassicDevice>> {
+    let paired = bounded(cx.timer, cx.limit, "list paired devices", adapter.paired()).await?;
+    Ok(paired.into_iter().find(|device| device.address == address))
+}
+
+pub(crate) async fn close(link: &mut dyn ByteLink, cx: &Context<'_>) -> Result<()> {
     bounded(cx.timer, cx.limit, "RFCOMM close", link.close()).await
 }
 
@@ -222,29 +254,13 @@ async fn close(link: &mut dyn ByteLink, cx: &Context<'_>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::feature::Protocol;
-    use crate::time::Timer;
+    use crate::tests::InstantTimer;
     use bluevia_core::classic::ClassicDevice;
     use bluevia_sony::{DataType, Frame, Reassembler};
     use futures_util::FutureExt;
     use std::collections::VecDeque;
-    use std::future::Future;
-    use std::pin::Pin;
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
-
-    #[derive(Default)]
-    struct InstantTimer(AtomicU64);
-
-    impl Timer for InstantTimer {
-        fn now(&self) -> Duration {
-            Duration::from_millis(self.0.load(Ordering::SeqCst))
-        }
-        fn sleep_until(&self, at: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-            self.0.fetch_max(at.as_millis() as u64, Ordering::SeqCst);
-            Box::pin(async {})
-        }
-    }
 
     fn h(text: &str) -> Vec<u8> {
         text.split_whitespace()

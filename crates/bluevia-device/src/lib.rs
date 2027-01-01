@@ -14,6 +14,7 @@ pub mod drivers;
 pub mod feature;
 pub mod handle;
 pub mod identity;
+pub mod manager;
 pub mod profiles;
 pub mod runner;
 pub mod state;
@@ -227,7 +228,7 @@ mod tests {
 
     /// A timer whose sleeps complete at once and advance its clock to the wake-up time.
     #[derive(Default)]
-    struct InstantTimer(AtomicU64);
+    pub(crate) struct InstantTimer(AtomicU64);
 
     impl Timer for InstantTimer {
         fn now(&self) -> Duration {

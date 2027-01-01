@@ -21,6 +21,7 @@ pub enum Query {
     Battery,
     /// Read the noise mode, or set this one and confirm it.
     Noise(Option<NoiseMode>),
+    Equalizer(Option<u8>),
     Gestures,
 }
 
@@ -28,6 +29,10 @@ pub enum Query {
 pub enum Answer {
     Battery(BatteryStatus),
     Noise(NoiseStatus),
+    Equalizer {
+        current: u8,
+        presets: &'static [&'static str],
+    },
     Gestures(GestureTable),
 }
 

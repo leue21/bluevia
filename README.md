@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/leue21/bluevia/main/install.sh | sh
 
 The installer verifies the archive against the release's `SHA256SUMS`. It needs
 `curl`, `tar`, and `sha256sum` or `shasum`. Add `~/.local/bin` to `PATH` if needed.
-To pin a version, download [install.sh](install.sh) and run `sh install.sh v0.4.0`.
+To pin a version, download [install.sh](install.sh) and run `sh install.sh v0.5.0`.
 [Release archives](https://github.com/leue21/bluevia/releases/latest) are also
 available for manual installation.
 
@@ -105,6 +105,10 @@ BlueBud and Bluevia are experimental. Features vary by device and firmware,
 and CLI output may change. See the [hardware test results](docs/compatibility.md)
 for five models, including the Soundcore Life Q30.
 
+Version 0.5.0 adds [experimental read-only profiles](docs/compatibility.md#experimental-read-only-profiles)
+for ten OnePlus and OPPO models (battery and noise mode) and seven Soundcore
+models (noise mode on macOS). The Life Q30 also supports switching modes.
+
 **Help expand device support.** Choose **Report Compatibility…** in BlueBud
 or run `bluevia diagnose` for a local preview. [Share your results or request
 support](CONTRIBUTING.md) even if only one feature works. Nothing uploads automatically.
@@ -117,7 +121,7 @@ support](CONTRIBUTING.md) even if only one feature works. Nothing uploads automa
 | Other OnePlus / OPPO earbuds | OPO protocol driver | Compatibility unverified; sharing a brand does not establish protocol support |
 | BLE Battery Service (`180f`) | Battery level | Generic driver; requires an exposed Battery Service |
 | Classic Bluetooth audio on macOS (v0.4.0+) | Connection and cached battery readings, including individual earbuds and case when available | Selected by cached audio services. Sony and OPO controls take priority. |
-| **Soundcore Life Q30** | Connection and single battery level on macOS | Tested with the generic headset driver over Bluetooth Classic. |
+| **Soundcore Life Q30** | Battery, cancellation, transparency and off on macOS | Verified mode changes and readback over Bluetooth Classic. |
 | **X08** | Connection and single battery level on macOS | Single level tested in v0.3.0. Now recognized by the generic headset driver. |
 | **Sony WH-1000XM5** | Battery and current noise-control status over Classic Bluetooth RFCOMM | Status read successfully in BlueBud on macOS (firmware 2.5.1); controls confirmed by the user. Resolved connection investigation: [issue #1](https://github.com/leue21/bluevia/issues/1) |
 

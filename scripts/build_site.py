@@ -3,7 +3,7 @@ from html import escape
 from pathlib import Path
 from shutil import copyfile
 
-from compatibility import FEATURES, RESULTS, ROOT, catalog
+from compatibility import FEATURES, RESULTS, ROOT, catalog, experimental_profiles, experimental_soundcore_names
 
 REPO = "https://github.com/leue21/bluevia"
 BASE = "https://leue21.github.io/bluevia/"
@@ -47,6 +47,8 @@ def build(output):
     html = (SITE / "index.html").read_text(encoding="utf-8")
     tokens = {
         "rows": "\n".join(device_rows(catalog())),
+        "experimental": "".join(f'<li>{escape(p["name"])}</li>' for p in experimental_profiles())
+                        + "".join(f"<li>{escape(name)}</li>" for name in experimental_soundcore_names()),
         "headers": "".join(f'<th scope="col">{name}</th>' for name in FEATURES.values()),
         "options": "".join(f'<option value="{i}">{label}</option>' for i, label in enumerate(FEATURES.values(), 1)),
         "repo": REPO,

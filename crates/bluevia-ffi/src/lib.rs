@@ -1,21 +1,32 @@
-//! Bindings for Swift (and later Kotlin) through UniFFI: list devices, open one, read its
-//! state, subscribe to changes, read and set features.
+//! Bindings for Swift (and later Kotlin) through UniFFI: list devices, open any number of
+//! them at once, read their state, subscribe to changes, read and set features.
 //!
 //! This is the only bluevia crate that owns an async runtime: every async call runs on its
 //! Tokio runtime, so foreign callers only await. Opening a device sends nothing; reading
-//! sends the same read-only queries as the CLI; setting a noise mode is the only write and
-//! succeeds only when the device reports the new mode.
+//! sends the same read-only queries as the CLI. Setting a noise mode or an equalizer preset
+//! are the only writes; each succeeds only when the device reports the new value.
 
 use bluevia_core::classic::ClassicAdapter;
 use bluevia_core::{Adapter, Device as BleDevice, DeviceId};
 use bluevia_device::feature::{self, Feature};
+use bluevia_device::identity::Endpoint;
 use bluevia_device::state::Connection;
 use bluevia_device::time::{Timer, TokioTimer};
 use bluevia_device::{DeviceHandle, DeviceState, Origin, discovery};
+use std::collections::HashMap;
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::runtime::Runtime;
+
+mod manager;
+mod simulator;
+
+pub use manager::{
+    DeviceManager, ManagerListener, ManagerPreferences, Overview, SessionInfo, SessionPhase,
+};
+pub use simulator::Simulator;
 
 uniffi::setup_scaffolding!();
 
@@ -95,7 +106,7 @@ pub enum Transport {
     Classic,
 }
 
-/// One device in a listing. `id` is what [`Bluevia::open`] takes.
+/// One endpoint of a listed device. `id` is what [`Bluevia::open`] takes.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DeviceEntry {
     pub id: String,
@@ -145,6 +156,8 @@ pub enum FeatureKind {
     Battery,
     Noise,
     Gestures,
+    Equalizer,
+    NoiseStatus,
 }
 
 impl From<Feature> for FeatureKind {
@@ -153,6 +166,8 @@ impl From<Feature> for FeatureKind {
             Feature::Battery => Self::Battery,
             Feature::Noise => Self::Noise,
             Feature::Gestures => Self::Gestures,
+            Feature::Equalizer => Self::Equalizer,
+            Feature::NoiseStatus => Self::NoiseStatus,
         }
     }
 }
@@ -245,6 +260,12 @@ pub struct NoiseChange {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Equalizer {
+    pub current: u8,
+    pub presets: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Gesture {
     pub side: Option<String>,
     pub context: Option<String>,
@@ -282,7 +303,7 @@ pub struct State {
     pub link: LinkState,
     /// Why the link closed, when it closed with an error.
     pub closed_reason: Option<String>,
-    /// The driver serving the device (`opo`, `sony`, `headset`, `battery_service`), once chosen.
+    /// The driver serving the device (`opo`, `sony`, `soundcore`, `headset`, `battery_service`), once chosen.
     pub driver: Option<String>,
     pub features: Vec<FeatureKind>,
     pub model: Option<String>,
@@ -351,14 +372,39 @@ enum Backend {
     Native {
         ble: Mutex<Option<Arc<dyn Adapter>>>,
     },
-    Mock(Arc<bluevia_mock::MockAdapter>),
+    Mock {
+        adapter: Arc<bluevia_mock::MockAdapter>,
+        earbuds: bluevia_mock::SimulatedEarbuds,
+    },
+}
+
+/// The runtime. The last reference to it may go away inside one of its own tasks, where
+/// dropping a plain [`Runtime`] panics.
+struct Background(Option<Runtime>);
+
+impl std::ops::Deref for Background {
+    type Target = Runtime;
+
+    fn deref(&self) -> &Runtime {
+        self.0.as_ref().expect("present until dropped")
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
 }
 
 /// The entry point: owns the runtime and the Bluetooth adapters.
 #[derive(uniffi::Object)]
 pub struct Bluevia {
-    runtime: Runtime,
+    runtime: Background,
     backend: Backend,
+    /// Held while scanning: the adapter runs one scan at a time.
+    scans: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[uniffi::export]
@@ -371,79 +417,60 @@ impl Bluevia {
             backend: Backend::Native {
                 ble: Mutex::new(None),
             },
+            scans: Arc::default(),
         }))
     }
 
-    /// The in-memory demo device (`mock:battery`, Battery Service at 85 %), for UI work
-    /// and tests without hardware.
+    /// The in-memory demo devices, for UI work and tests without hardware: `mock:battery`
+    /// advertises (Battery Service at 85 %), `mock:earbuds` (OPO with all controls, 62 %;
+    /// see [`Bluevia::simulator`]) and `mock:headphones` (18 %) are held by the OS.
     #[uniffi::constructor]
     pub fn mock() -> Result<Arc<Self>> {
+        let earbuds = bluevia_mock::SimulatedEarbuds::default();
+        let adapter = bluevia_mock::MockAdapter::demo_collection(&earbuds);
         Ok(Arc::new(Self {
             runtime: runtime()?,
-            backend: Backend::Mock(Arc::new(bluevia_mock::MockAdapter::demo())),
+            backend: Backend::Mock {
+                adapter: Arc::new(adapter),
+                earbuds,
+            },
+            scans: Arc::default(),
         }))
     }
 
-    /// BLE devices advertising within `window_ms` or held by the OS, then paired Classic
-    /// devices. Connects to nothing.
-    pub async fn list_devices(&self, window_ms: u64) -> Result<Vec<DeviceEntry>> {
-        let ble = self.ble().await?;
-        let classic = self.classic();
-        let window = Duration::from_millis(window_ms);
-        let listing = self
-            .spawn(async move {
-                let timer = TokioTimer::new();
-                discovery::list(
-                    Some(ble.as_ref()),
-                    classic.as_deref(),
-                    window,
-                    &timer,
-                    LIMIT,
-                )
-                .await
-            })
-            .await??;
-        Ok(entries(listing))
-    }
-
-    /// The devices the OS holds right now: connected BLE devices and the paired Classic
-    /// devices with their connection state. No scan; quick enough to call every few
-    /// seconds.
-    pub async fn list_connected_devices(&self) -> Result<Vec<DeviceEntry>> {
-        let ble = self.ble().await?;
-        let classic = self.classic();
-        let listing = self
-            .spawn(async move {
-                let timer = TokioTimer::new();
-                discovery::held(Some(ble.as_ref()), classic.as_deref(), &timer, LIMIT).await
-            })
-            .await??;
-        Ok(entries(listing))
-    }
-
-    /// Lowest known earbud level or the single macOS headset level, excluding the case.
-    /// Does not open a control session or issue a headset command.
-    pub async fn cached_headset_battery(&self, address: String) -> Result<Option<u8>> {
+    /// For each address with a known level: the lowest earbud level or the single macOS
+    /// headset level, excluding the case. Opens no control session and sends no headset
+    /// command; a device whose level cannot be read is left out.
+    pub async fn cached_headset_batteries(
+        &self,
+        addresses: Vec<String>,
+    ) -> Result<HashMap<String, u8>> {
         let Some(adapter) = self.classic() else {
-            return Ok(None);
+            return Ok(HashMap::new());
         };
-        let level = self
-            .spawn(async move {
-                let timer = TokioTimer::new();
-                bluevia_device::time::bounded(
+        self.spawn(async move {
+            let timer = TokioTimer::new();
+            let mut levels = HashMap::new();
+            for address in addresses {
+                let level = bluevia_device::time::bounded(
                     &timer,
                     LIMIT,
                     "cached headset battery",
                     adapter.headset_battery(&address),
                 )
-                .await
-            })
-            .await??;
-        Ok(level)
+                .await;
+                if let Ok(Some(level)) = level {
+                    levels.insert(address, level);
+                }
+            }
+            levels
+        })
+        .await
     }
 
     /// Opens the device `id` from a listing and keeps it connected until
-    /// [`Device::close`]. Sends nothing to the device.
+    /// [`Device::close`]. Sends nothing to the device. Several devices can be open, and
+    /// opening, at once; each has its own connection and request queue.
     pub async fn open(&self, id: String, transport: Transport) -> Result<Arc<Device>> {
         let timer: Arc<dyn Timer> = {
             // Tokio's clock is read inside the runtime's context.
@@ -466,17 +493,26 @@ impl Bluevia {
                     handle,
                     timer,
                     runtime,
+                    requests: AtomicUsize::new(0),
                     _keep: None,
                 }))
             }
             Transport::Ble => {
                 let ble = self.ble().await?;
                 let device_id = DeviceId(id);
+                let scans = self.scans.clone();
                 let (connection, keep) = self
                     .spawn(async move {
                         let timer = TokioTimer::new();
-                        let found =
-                            discovery::find(ble.as_ref(), &device_id, LIMIT, &timer).await?;
+                        let held =
+                            discovery::find_held(ble.as_ref(), &device_id, LIMIT, &timer).await?;
+                        let found = match held {
+                            Some(device) => device,
+                            None => {
+                                let _scan = scans.lock().await;
+                                discovery::find(ble.as_ref(), &device_id, LIMIT, &timer).await?
+                            }
+                        };
                         let connection = bluevia_device::time::bounded(
                             &timer,
                             LIMIT,
@@ -493,6 +529,7 @@ impl Bluevia {
                     handle,
                     timer,
                     runtime,
+                    requests: AtomicUsize::new(0),
                     _keep: Some(keep),
                 }))
             }
@@ -501,10 +538,49 @@ impl Bluevia {
 }
 
 impl Bluevia {
+    /// BLE devices advertising within `window_ms` or held by the OS, then paired Classic
+    /// devices. Connects to nothing.
+    pub(crate) async fn list_devices(&self, window_ms: u64) -> Result<Vec<Endpoint>> {
+        let ble = self.ble().await?;
+        let classic = self.classic();
+        let window = Duration::from_millis(window_ms);
+        let scans = self.scans.clone();
+        let listing = self
+            .spawn(async move {
+                let _scan = scans.lock().await;
+                let timer = TokioTimer::new();
+                discovery::list(
+                    Some(ble.as_ref()),
+                    classic.as_deref(),
+                    window,
+                    &timer,
+                    LIMIT,
+                )
+                .await
+            })
+            .await??;
+        Ok(listing.endpoints())
+    }
+
+    /// The devices the OS holds right now: connected BLE devices and the paired Classic
+    /// devices with their connection state. No scan; quick enough to call every few
+    /// seconds.
+    pub(crate) async fn list_connected_devices(&self) -> Result<Vec<Endpoint>> {
+        let ble = self.ble().await?;
+        let classic = self.classic();
+        let listing = self
+            .spawn(async move {
+                let timer = TokioTimer::new();
+                discovery::held(Some(ble.as_ref()), classic.as_deref(), &timer, LIMIT).await
+            })
+            .await??;
+        Ok(listing.endpoints())
+    }
+
     /// The Classic adapter: none for the mock, IOBluetooth on macOS.
     fn classic(&self) -> Option<Arc<dyn ClassicAdapter>> {
         match self.backend {
-            Backend::Mock(_) => None,
+            Backend::Mock { .. } => None,
             Backend::Native { .. } => classic_adapter(),
         }
     }
@@ -512,7 +588,7 @@ impl Bluevia {
     /// The BLE adapter, opened on first use.
     async fn ble(&self) -> Result<Arc<dyn Adapter>> {
         match &self.backend {
-            Backend::Mock(adapter) => Ok(adapter.clone()),
+            Backend::Mock { adapter, .. } => Ok(adapter.clone()),
             Backend::Native { ble } => {
                 if let Some(adapter) = ble.lock().unwrap_or_else(|p| p.into_inner()).clone() {
                     return Ok(adapter);
@@ -548,10 +624,6 @@ impl Bluevia {
             .await
             .map_err(|error| failed(ErrorKind::Backend, format!("task failed: {error}")))
     }
-}
-
-fn entries(listing: discovery::Listing) -> Vec<DeviceEntry> {
-    listing.endpoints().into_iter().map(Into::into).collect()
 }
 
 impl From<Transport> for bluevia_device::identity::Transport {
@@ -594,20 +666,59 @@ impl From<DeviceEntry> for bluevia_device::identity::Endpoint {
     }
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+/// A locally remembered set of endpoint keys that belong to one device.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DeviceAssociation {
     pub id: String,
     pub endpoint_keys: Vec<String>,
     pub preferred_key: Option<String>,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+impl From<DeviceAssociation> for bluevia_device::identity::Association {
+    fn from(association: DeviceAssociation) -> Self {
+        Self {
+            id: association.id,
+            endpoint_keys: association.endpoint_keys,
+            preferred_key: association.preferred_key,
+        }
+    }
+}
+
+impl From<bluevia_device::identity::Association> for DeviceAssociation {
+    fn from(association: bluevia_device::identity::Association) -> Self {
+        Self {
+            id: association.id,
+            endpoint_keys: association.endpoint_keys,
+            preferred_key: association.preferred_key,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DeviceGroupInfo {
     pub id: String,
     pub name: Option<String>,
     pub entries: Vec<DeviceEntry>,
     pub primary_key: String,
     pub connected: bool,
+    /// Worn over or on the ears rather than in them, as far as known.
+    pub headphones: bool,
+}
+
+impl From<bluevia_device::identity::DeviceGroup> for DeviceGroupInfo {
+    fn from(group: bluevia_device::identity::DeviceGroup) -> Self {
+        let headphones = group
+            .primary()
+            .is_some_and(bluevia_device::profiles::is_headphones);
+        Self {
+            id: group.id,
+            name: group.name,
+            entries: group.entries.into_iter().map(Into::into).collect(),
+            primary_key: group.primary_key,
+            connected: group.connected,
+            headphones,
+        }
+    }
 }
 
 #[uniffi::export]
@@ -641,32 +752,20 @@ pub fn group_devices(
     associations: Vec<DeviceAssociation>,
 ) -> Vec<DeviceGroupInfo> {
     let endpoints: Vec<_> = entries.into_iter().map(Into::into).collect();
-    let associations: Vec<_> = associations
-        .into_iter()
-        .map(|association| bluevia_device::identity::Association {
-            id: association.id,
-            endpoint_keys: association.endpoint_keys,
-            preferred_key: association.preferred_key,
-        })
-        .collect();
+    let associations: Vec<_> = associations.into_iter().map(Into::into).collect();
     bluevia_device::identity::group(&endpoints, &associations)
         .into_iter()
-        .map(|group| DeviceGroupInfo {
-            id: group.id,
-            name: group.name,
-            entries: group.entries.into_iter().map(Into::into).collect(),
-            primary_key: group.primary_key,
-            connected: group.connected,
-        })
+        .map(Into::into)
         .collect()
 }
 
-fn runtime() -> Result<Runtime> {
+fn runtime() -> Result<Background> {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("bluevia")
         .enable_time()
         .build()
+        .map(|runtime| Background(Some(runtime)))
         .map_err(|error| {
             failed(
                 ErrorKind::Unavailable,
@@ -696,7 +795,29 @@ pub struct Device {
     handle: DeviceHandle,
     timer: Arc<dyn Timer>,
     runtime: tokio::runtime::Handle,
+    /// Requests running or queued.
+    requests: AtomicUsize,
     _keep: Option<KeepAlive>,
+}
+
+/// Counts one request while it lives, also when its caller gives up.
+struct Counted<'a>(&'a AtomicUsize);
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Device {
+    fn count(&self) -> Counted<'_> {
+        self.requests.fetch_add(1, Ordering::Relaxed);
+        Counted(&self.requests)
+    }
+
+    fn is_idle(&self) -> bool {
+        self.requests.load(Ordering::Relaxed) == 0
+    }
 }
 
 #[uniffi::export]
@@ -706,11 +827,13 @@ impl Device {
     }
 
     pub async fn battery(&self) -> Result<Battery> {
+        let _counted = self.count();
         Ok((&self.handle.battery().await?).into())
     }
 
     /// Reads the noise mode (`set` is `None`), or sets it and confirms it.
     pub async fn noise(&self, set: Option<NoiseMode>) -> Result<NoiseChange> {
+        let _counted = self.count();
         let status = self.handle.noise(set.map(Into::into)).await?;
         Ok(NoiseChange {
             previous: status.previous.as_ref().map(Into::into),
@@ -719,7 +842,17 @@ impl Device {
         })
     }
 
+    pub async fn equalizer(&self, set: Option<u8>) -> Result<Equalizer> {
+        let _counted = self.count();
+        let (current, presets) = self.handle.equalizer(set).await?;
+        Ok(Equalizer {
+            current,
+            presets: presets.iter().map(|s| s.to_string()).collect(),
+        })
+    }
+
     pub async fn gestures(&self) -> Result<Vec<Gesture>> {
+        let _counted = self.count();
         let table = self.handle.gestures().await?;
         Ok(table
             .bindings
@@ -765,7 +898,7 @@ mod tests {
 
     /// Polls `future` to completion on this thread; the work itself runs on the
     /// `Bluevia` runtime.
-    fn block_on<F: Future>(future: F) -> F::Output {
+    pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
         struct Unpark(std::thread::Thread);
         impl Wake for Unpark {
             fn wake(self: Arc<Self>) {
@@ -800,14 +933,13 @@ mod tests {
             .iter()
             .find(|d| d.id == "mock:battery")
             .expect("the demo device is listed");
-        assert_eq!(entry.transport, Transport::Ble);
+        assert_eq!(entry.transport, bluevia_device::identity::Transport::Ble);
 
-        // The mock holds nothing and has no Classic adapter.
-        assert!(
-            block_on(bluevia.list_connected_devices())
-                .unwrap()
-                .is_empty()
-        );
+        // Held devices are listed without the advertising one.
+        let held = block_on(bluevia.list_connected_devices()).unwrap();
+        let ids: Vec<_> = held.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["mock:earbuds", "mock:headphones"]);
+        assert!(held.iter().all(|d| d.connected));
 
         let device = block_on(bluevia.open(entry.id.clone(), Transport::Ble)).unwrap();
         let states = Arc::new(Collect::default());
@@ -852,5 +984,46 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn several_devices_stay_open_independently() {
+        let bluevia = Bluevia::mock().unwrap();
+        let open = |id: &str| block_on(bluevia.open(id.to_owned(), Transport::Ble));
+        let level = |device: &Device| block_on(device.battery()).unwrap().parts[0].percent;
+        let sensor = open("mock:battery").unwrap();
+        let earbuds = open("mock:earbuds").unwrap();
+        let headphones = open("mock:headphones").unwrap();
+        assert_eq!(
+            [&sensor, &earbuds, &headphones].map(|d| level(d)),
+            [85, 62, 18]
+        );
+
+        // The same device cannot be opened twice at once.
+        let Err(BlueviaError::Failed { kind, .. }) = open("mock:earbuds") else {
+            panic!("the earbuds are already open");
+        };
+        assert_eq!(kind, ErrorKind::Busy);
+
+        earbuds.close();
+        assert!(block_on(earbuds.battery()).is_err());
+        assert_eq!([&sensor, &headphones].map(|d| level(d)), [85, 18]);
+        assert_eq!(headphones.state().link, LinkState::Open);
+    }
+
+    #[test]
+    fn opens_and_listings_that_scan_wait_for_each_other() {
+        let bluevia = Bluevia::mock().unwrap();
+        std::thread::scope(|scope| {
+            let listings: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| block_on(bluevia.list_devices(50)).unwrap().len()))
+                .collect();
+            let opened = scope
+                .spawn(|| block_on(bluevia.open("mock:battery".into(), Transport::Ble)).is_ok());
+            assert!(opened.join().unwrap());
+            for listing in listings {
+                assert_eq!(listing.join().unwrap(), 3);
+            }
+        });
     }
 }

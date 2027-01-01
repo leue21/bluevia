@@ -9,6 +9,11 @@ license.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 bluevia-core.workspace = true
 objc2 = "0.6.5"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFDate",
+    "CFRunLoop",
+] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSArray",
@@ -27,6 +32,7 @@ objc2-io-bluetooth = { version = "0.3.2", default-features = false, features = [
     "IOBluetoothDevice",
     "IOBluetoothObject",
     "IOBluetoothRFCOMMChannel",
+    "IOBluetoothSDPDataElement",
     "IOBluetoothSDPServiceRecord",
     "IOBluetoothSDPUUID",
 ] }

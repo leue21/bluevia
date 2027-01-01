@@ -34,6 +34,8 @@ pub enum Request {
     /// Set the mode and confirm it by reading it back; nothing is set when it is active.
     SetNoise(NoiseMode),
     Gestures,
+    /// None reads the preset. A change always starts with a read.
+    Equalizer(Option<u8>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +52,10 @@ pub enum Response {
         /// Whether a set frame was sent.
         changed: bool,
     },
+    Equalizer {
+        current: u8,
+        presets: &'static [&'static str],
+    },
     Gestures {
         bindings: Vec<GestureBinding>,
         raw: Vec<u8>,
@@ -59,7 +65,9 @@ pub enum Response {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionError {
     /// No reply to `what` within the session's reply limit.
-    Timeout { what: &'static str },
+    Timeout {
+        what: &'static str,
+    },
     /// A reply arrived but could not be used.
     Invalid {
         what: &'static str,
@@ -74,6 +82,7 @@ pub enum SessionError {
     },
     /// No verified mode mapping exists for the selected model.
     UnknownNoiseProfile,
+    UnsupportedPreset,
     /// A request is already running.
     Busy,
 }
@@ -99,7 +108,10 @@ impl fmt::Display for SessionError {
                 )
             ),
             Self::UnknownNoiseProfile => {
-                write!(f, "noise-mode writes require a known device profile")
+                write!(f, "noise-mode writes require a verified device profile")
+            }
+            Self::UnsupportedPreset => {
+                write!(f, "no known equalizer preset for this device or selection")
             }
             Self::Busy => write!(f, "another request is still running"),
         }
@@ -180,6 +192,9 @@ enum Step {
         until: Duration,
     },
     Gestures,
+    PresetRead,
+    PresetAck(u8),
+    PresetVerify(u8),
 }
 
 impl Step {
@@ -193,6 +208,9 @@ impl Step {
             Self::Battery => Some((command::BATTERY, crate::BATTERY_SEQUENCE, "battery")),
             Self::Noise { sequence, .. } => Some((command::TYPED_NOISE, sequence, "noise mode")),
             Self::SetAck { .. } => Some((command::SET_NOISE, NOISE_SET_SEQUENCE, "set noise mode")),
+            Self::PresetRead => Some((command::EQ_PRESET, 0xa1, "equalizer preset")),
+            Self::PresetAck(_) => Some((command::SET_EQ_PRESET, 0xa2, "equalizer acknowledgement")),
+            Self::PresetVerify(_) => Some((command::EQ_PRESET, 0xa3, "equalizer verification")),
             Self::Gestures => Some((command::KEYS, GESTURE_SEQUENCE, "gesture")),
             Self::Settle { .. } => None,
         }
@@ -358,12 +376,27 @@ impl Session {
         match self.request.expect("a request is running") {
             Request::Battery => self.send(Step::Battery, battery_query(), now),
             Request::ReadNoise => self.read_noise(NoiseRead::Report, now),
-            Request::SetNoise(_) if self.noise_profile == NoiseProfile::Unknown => {
+            Request::SetNoise(target) if self.noise_profile.set_byte(target).is_none() => {
                 self.finish(Err(SessionError::UnknownNoiseProfile))
             }
             Request::SetNoise(target) => self.read_noise(NoiseRead::BeforeSet(target), now),
+            Request::Equalizer(target) => {
+                let presets = self.noise_profile.presets();
+                if presets.is_empty() || target.is_some_and(|id| usize::from(id) >= presets.len()) {
+                    return self.finish(Err(SessionError::UnsupportedPreset));
+                }
+                self.preset_command(Step::PresetRead, vec![], now)
+            }
             Request::Gestures => self.send(Step::Gestures, gesture_query(), now),
         }
+    }
+
+    fn preset_command(&mut self, step: Step, payload: Vec<u8>, now: Duration) -> Vec<Action> {
+        let (command, sequence, _) = step.expects().expect("preset commands require replies");
+        let bytes = Frame::new(command, sequence, payload)
+            .encode()
+            .expect("at most one byte");
+        self.send(step, bytes, now)
     }
 
     fn read_noise(&mut self, purpose: NoiseRead, now: Duration) -> Vec<Action> {
@@ -416,6 +449,37 @@ impl Session {
                 Ok(levels) => self.finish(Ok(Response::Battery { levels, raw: raw() })),
                 Err(error) => self.invalid("battery reply", error.to_string(), &frame),
             },
+            Step::PresetAck(target) => match parse_set_reply(&frame.payload) {
+                Ok(()) => self.preset_command(Step::PresetVerify(target), vec![], now),
+                Err(err) => self.invalid("equalizer acknowledgement", err.to_string(), &frame),
+            },
+            step @ (Step::PresetRead | Step::PresetVerify(_)) => {
+                let presets = self.noise_profile.presets();
+                let &[0, current] = frame.payload.as_slice() else {
+                    return self.invalid(
+                        "equalizer preset",
+                        "expected success and a preset index".into(),
+                        &frame,
+                    );
+                };
+                if usize::from(current) >= presets.len() {
+                    return self.finish(Err(SessionError::UnsupportedPreset));
+                }
+                if let Step::PresetVerify(target) = step {
+                    if current != target {
+                        return self.invalid(
+                            "equalizer verification",
+                            format!("expected {target}, received {current}"),
+                            &frame,
+                        );
+                    }
+                } else if let Some(Request::Equalizer(Some(target))) = self.request
+                    && target != current
+                {
+                    return self.preset_command(Step::PresetAck(target), vec![target], now);
+                }
+                self.finish(Ok(Response::Equalizer { current, presets }))
+            }
             Step::Gestures => match parse_gestures(&frame.payload) {
                 Ok(bindings) => self.finish(Ok(Response::Gestures {
                     bindings,
@@ -556,6 +620,89 @@ mod tests {
     }
 
     #[test]
+    fn preset_changes_require_read_ack_and_independent_verification() {
+        let now = Duration::ZERO;
+        for (profile, label) in [
+            (NoiseProfile::NordBuds4, "Serenade"),
+            (NoiseProfile::EncoAir4, "Bass Boost"),
+        ] {
+            let mut s = Session::with_noise_profile(LIMIT, profile);
+            s.request(Request::Equalizer(Some(1)), now);
+            assert_eq!(
+                sends(&s.on_bytes(&h(CAPABILITIES_REPLY), now)),
+                [h("aa 07 00 00 0f 01 a1 00 00")]
+            );
+            let read = h("aa 09 00 00 0f 81 a1 02 00 00 00");
+            assert_eq!(
+                sends(&s.on_bytes(&read, now)),
+                [h("aa 08 00 00 06 04 a2 01 00 01")]
+            );
+            assert_eq!(
+                sends(&s.on_bytes(&h("aa 08 00 00 06 84 a2 01 00 00"), now)),
+                [h("aa 07 00 00 0f 01 a3 00 00")]
+            );
+            assert!(s.on_bytes(&read, now).is_empty());
+            let result = s.on_bytes(&h("aa 09 00 00 0f 81 a3 02 00 00 01"), now);
+            assert!(
+                matches!(done(&result),Some(Ok(Response::Equalizer{current:1,presets})) if presets[1]==label)
+            );
+        }
+    }
+
+    #[test]
+    fn rejected_or_unconfirmed_preset_is_not_retried() {
+        let now = Duration::ZERO;
+        for ack in [0, 1] {
+            let mut session = Session::with_noise_profile(LIMIT, NoiseProfile::NordBuds4);
+            session.request(Request::Equalizer(Some(2)), now);
+            session.on_bytes(&h(CAPABILITIES_REPLY), now);
+            session.on_bytes(&h("aa 09 00 00 0f 81 a1 02 00 00 00"), now);
+            let reply = Frame::new(0x8406, 0xa2, vec![ack]).encode().unwrap();
+            let mut result = session.on_bytes(&reply, now);
+            if ack == 0 {
+                result = session.on_bytes(&h("aa 09 00 00 0f 81 a3 02 00 00 00"), now);
+            }
+            assert!(matches!(
+                done(&result),
+                Some(Err(SessionError::Invalid { .. }))
+            ));
+            assert!(sends(&result).is_empty());
+            assert!(session.on_time(LIMIT).is_empty());
+        }
+    }
+
+    #[test]
+    fn invalid_or_unchanged_presets_never_write() {
+        let now = Duration::ZERO;
+        for (profile, target) in [
+            (NoiseProfile::NordBuds4, Some(3)),
+            (NoiseProfile::Unknown, None),
+        ] {
+            let mut s = Session::with_noise_profile(LIMIT, profile);
+            s.product_attempted = true;
+            s.request(Request::Equalizer(target), now);
+            assert_eq!(
+                done(&s.on_bytes(&h(CAPABILITIES_REPLY), now)),
+                Some(&Err(SessionError::UnsupportedPreset))
+            );
+        }
+        for (payload, ok) in [
+            (vec![0, 0], true),
+            (vec![0], false),
+            (vec![0, 99], false),
+            (vec![1, 0], false),
+        ] {
+            let mut s = Session::with_noise_profile(LIMIT, NoiseProfile::EncoAir4);
+            s.request(Request::Equalizer(Some(0)), now);
+            s.on_bytes(&h(CAPABILITIES_REPLY), now);
+            let reply = Frame::new(0x810f, 0xa1, payload).encode().unwrap();
+            let result = s.on_bytes(&reply, now);
+            assert!(sends(&result).is_empty());
+            assert_eq!(done(&result).unwrap().is_ok(), ok);
+        }
+    }
+
+    #[test]
     fn unknown_models_identify_by_product_id_before_any_noise_write() {
         for (id, expected) in [
             (0x067014u32, NoiseProfile::NordBuds4),
@@ -631,13 +778,48 @@ mod tests {
             None,
             Some("Unknown earbuds"),
             Some("OnePlus Nord Buds 4 Pro"),
-            Some("OPPO Enco Air4 Pro"),
+            Some("OPPO Enco Air4 Pro Plus"),
         ] {
             assert_eq!(NoiseProfile::for_name(name), NoiseProfile::Unknown);
         }
         assert!(
             crate::noise_mode_set_with_profile(NoiseMode::On, 0, NoiseProfile::Unknown).is_none()
         );
+    }
+
+    #[test]
+    fn experimental_profiles_are_read_only_by_name_and_product_id() {
+        for model in crate::EXPERIMENTAL_PROFILES {
+            let profile = model.noise;
+            assert!(profile.is_read_only());
+            assert_eq!(NoiseProfile::for_name(Some(model.name)), profile);
+            assert_eq!(NoiseProfile::for_product_id(model.product_id), profile);
+            assert_eq!(profile.from_reported(4), Some(NoiseMode::Transparency));
+            assert_eq!(profile.from_reported(0x10), None);
+            for mode in NoiseMode::ALL {
+                assert!(crate::noise_mode_set_with_profile(mode, 0, profile).is_none());
+            }
+            let mut session = Session::new(LIMIT);
+            session.request(Request::SetNoise(NoiseMode::On), Duration::ZERO);
+            session.on_bytes(&h(CAPABILITIES_REPLY), Duration::ZERO);
+            let mut id = vec![0];
+            id.extend_from_slice(&model.product_id.to_le_bytes()[..3]);
+            let reply = Frame::new(command::PRODUCT | 0x8000, 0x24, id)
+                .encode()
+                .unwrap();
+            let rejected = session.on_bytes(&reply, Duration::ZERO);
+            assert!(sends(&rejected).is_empty());
+            assert_eq!(
+                done(&rejected),
+                Some(&Err(SessionError::UnknownNoiseProfile))
+            );
+            assert_eq!(session.noise_profile(), profile);
+            for target in [None, Some(0)] {
+                let rejected = session.request(Request::Equalizer(target), Duration::ZERO);
+                assert!(sends(&rejected).is_empty());
+                assert_eq!(done(&rejected), Some(&Err(SessionError::UnsupportedPreset)));
+            }
+        }
     }
 
     #[test]

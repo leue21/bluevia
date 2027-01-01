@@ -134,6 +134,12 @@ impl Machine for SonyMachine {
             Query::Battery => Request::Battery,
             Query::Noise(None) => Request::ReadNoise,
             Query::Noise(Some(mode)) => Request::SetNoise(mode.to_sony()),
+            Query::Equalizer(_) => {
+                return vec![Step::Done(Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "the Sony driver has no equalizer controls",
+                )))];
+            }
             Query::Gestures => {
                 return vec![Step::Done(Err(Error::new(
                     ErrorKind::Unsupported,

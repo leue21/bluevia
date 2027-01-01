@@ -88,6 +88,11 @@ pub fn reply<T>() -> (Reply<T>, Answer<T>) {
 }
 
 impl<T> Reply<T> {
+    /// Whether the caller stopped waiting for the answer.
+    pub fn abandoned(&self) -> bool {
+        Arc::strong_count(&self.slot) == 1
+    }
+
     pub fn send(self, value: T) {
         lock(&self.slot).value = Some(value);
         // Drop wakes the receiver.
@@ -122,6 +127,42 @@ impl<T> Answer<T> {
     }
 }
 
+/// Tasks that wait for something: those with different keys advance side by side, those
+/// with the same key one after another, in the order they were added.
+pub struct Lanes<T> {
+    tasks: Vec<(String, T)>,
+}
+
+impl<T> Default for Lanes<T> {
+    fn default() -> Self {
+        Self { tasks: Vec::new() }
+    }
+}
+
+impl<T> Lanes<T> {
+    pub fn push(&mut self, key: String, task: T) {
+        self.tasks.push((key, task));
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.tasks.iter().map(|(_, task)| task)
+    }
+
+    /// Calls `step` with the first task of every key; it returns the task while that still
+    /// waits. A finished task lets the next one with its key start at once.
+    pub fn advance(&mut self, mut step: impl FnMut(T) -> Option<T>) {
+        let mut waiting: Vec<(String, T)> = Vec::with_capacity(self.tasks.len());
+        for (key, task) in std::mem::take(&mut self.tasks) {
+            if waiting.iter().any(|(busy, _)| *busy == key) {
+                waiting.push((key, task));
+            } else if let Some(task) = step(task) {
+                waiting.push((key, task));
+            }
+        }
+        self.tasks = waiting;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +188,38 @@ mod tests {
         assert_eq!(poll_once(inbox.next()), Poll::Ready(Some(vec![1])));
         assert_eq!(poll_once(inbox.next()), Poll::Ready(Some(vec![2])));
         assert_eq!(poll_once(inbox.next()), Poll::Ready(None));
+    }
+
+    #[test]
+    fn lanes_keep_order_per_key_without_blocking_other_keys() {
+        let mut lanes = Lanes::default();
+        for (key, task) in [("a", "a1"), ("a", "a2"), ("b", "b1")] {
+            lanes.push(key.to_owned(), task);
+        }
+        let mut stepped = Vec::new();
+        // a1 keeps waiting: a2 must not start, b1 may.
+        lanes.advance(|task| {
+            stepped.push(task);
+            (task == "a1").then_some(task)
+        });
+        assert_eq!(stepped, ["a1", "b1"]);
+        assert_eq!(lanes.iter().copied().collect::<Vec<_>>(), ["a1", "a2"]);
+        // Once a1 is done, a2 starts in the same pass.
+        stepped.clear();
+        lanes.advance(|task| {
+            stepped.push(task);
+            None
+        });
+        assert_eq!(stepped, ["a1", "a2"]);
+        assert_eq!(lanes.iter().count(), 0);
+    }
+
+    #[test]
+    fn a_reply_knows_when_nobody_waits_for_it() {
+        let (sender, answer) = reply::<u8>();
+        assert!(!sender.abandoned());
+        drop(answer);
+        assert!(sender.abandoned());
     }
 
     #[test]

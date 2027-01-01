@@ -97,7 +97,7 @@ impl Diagnostic {
         if services.contains(&Uuid::from_u128(bluevia_opo::SERVICE)) {
             known.push("opo");
         }
-        let driver = ["sony", "opo", "headset", "battery_service"]
+        let driver = crate::drivers::NAMES
             .into_iter()
             .find(|name| endpoint.driver.as_deref() == Some(*name));
         Self {

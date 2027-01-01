@@ -41,6 +41,8 @@ pub const RESPONSE: u128 = 0x0200079a_d102_11e1_9b23_00025b00a5a5;
 pub mod command {
     /// Capability bitmap (sent first; HeyMelody's opening request).
     pub const CAPABILITIES: u16 = 0x0100;
+    pub const EQ_PRESET: u16 = 0x010f;
+    pub const SET_EQ_PRESET: u16 = 0x0406;
     /// Product identifier (three little-endian bytes after status).
     pub const PRODUCT: u16 = 0x0103;
     pub const BATTERY: u16 = 0x0106;
@@ -729,6 +731,9 @@ pub enum NoiseProfile {
     Unknown,
     NordBuds4,
     EncoAir4,
+    /// Experimental masks. A read mapping never authorizes a write.
+    ReadOnlyAnc1,
+    ReadOnlyAnc2,
 }
 
 pub struct DeviceProfile {
@@ -750,10 +755,28 @@ pub const DEVICE_PROFILES: [DeviceProfile; 2] = [
     },
 ];
 
+mod experimental;
+pub use experimental::EXPERIMENTAL_PROFILES;
+
 impl NoiseProfile {
+    pub fn is_read_only(self) -> bool {
+        matches!(self, Self::ReadOnlyAnc1 | Self::ReadOnlyAnc2)
+    }
+
+    /// Names of the equalizer presets by index, which means something else in each product
+    /// family; empty when unknown.
+    pub fn presets(self) -> &'static [&'static str] {
+        match self {
+            Self::NordBuds4 => &["Balanced", "Serenade", "Bass Mode"],
+            Self::EncoAir4 => &["Original Sound", "Bass Boost", "Clear Vocals"],
+            Self::Unknown | Self::ReadOnlyAnc1 | Self::ReadOnlyAnc2 => &[],
+        }
+    }
+
     pub fn for_name(name: Option<&str>) -> Self {
         DEVICE_PROFILES
             .iter()
+            .chain(EXPERIMENTAL_PROFILES)
             .find(|profile| name.is_some_and(|name| name.eq_ignore_ascii_case(profile.name)))
             .map_or(Self::Unknown, |profile| profile.noise)
     }
@@ -761,13 +784,14 @@ impl NoiseProfile {
     pub fn for_product_id(product_id: u32) -> Self {
         DEVICE_PROFILES
             .iter()
+            .chain(EXPERIMENTAL_PROFILES)
             .find(|profile| profile.product_id == product_id)
             .map_or(Self::Unknown, |profile| profile.noise)
     }
 
     pub fn set_byte(self, mode: NoiseMode) -> Option<u8> {
         match (self, mode) {
-            (Self::Unknown, _) => None,
+            (Self::Unknown | Self::ReadOnlyAnc1 | Self::ReadOnlyAnc2, _) => None,
             (Self::EncoAir4, NoiseMode::On) => Some(0x01),
             (Self::EncoAir4, NoiseMode::Off) => Some(0x02),
             _ => Some(mode.set_byte()),
@@ -778,7 +802,13 @@ impl NoiseProfile {
         match self {
             Self::Unknown => None,
             Self::NordBuds4 => NoiseMode::from_reported(byte),
-            Self::EncoAir4 => match byte {
+            Self::ReadOnlyAnc2 => match byte {
+                0x01 => Some(NoiseMode::Off),
+                0x02 => Some(NoiseMode::On),
+                0x04 => Some(NoiseMode::Transparency),
+                _ => None,
+            },
+            Self::EncoAir4 | Self::ReadOnlyAnc1 => match byte {
                 0x01 => Some(NoiseMode::On),
                 0x02 => Some(NoiseMode::Off),
                 0x04 => Some(NoiseMode::Transparency),

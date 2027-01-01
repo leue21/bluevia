@@ -1,20 +1,24 @@
 import BlueviaFFI
 
-struct BatteryReading {
+struct BatteryReading: Equatable {
     let percent: UInt8
     let charging: Bool
+    /// Lowest level still draining, independent of the summary's charging indicator.
+    let drainingPercent: UInt8?
 
     init?(part: BatteryPart) {
         guard part.known, part.percent <= 100 else { return nil }
         percent = part.percent
         charging = part.charging == true
+        drainingPercent = charging ? nil : percent
     }
 
     init?(parts: [BatteryPart], fallback: UInt8?) {
         let known = parts.filter { $0.name != "case" && $0.known && $0.percent <= 100 }
         guard let value = known.map(\.percent).min() ?? fallback, value <= 100 else { return nil }
         percent = value
-        charging = known.contains { $0.percent == value && $0.charging == true }
+        charging = known.contains { $0.charging == true }
+        drainingPercent = known.isEmpty ? value : known.filter { $0.charging != true }.map(\.percent).min()
     }
 
     var symbol: String {
@@ -42,6 +46,7 @@ struct LowBatteryAlerts {
             warned.remove(id)
             return false
         }
-        return !reading.charging && warned.insert(id).inserted
+        guard let draining = reading.drainingPercent, draining < 20 else { return false }
+        return warned.insert(id).inserted
     }
 }

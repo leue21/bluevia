@@ -278,7 +278,7 @@ Commands:
   write      Write bytes to one characteristic
   exchange   Run a scripted subscribe/write sequence over one connection
   battery    Show battery levels (OPO, Sony, headset or Battery Service)
-  anc        Show or set noise control (OPO or Sony)
+  anc        Read noise status or set supported OPO and Sony modes
   gestures   Show tap-gesture assignments (OPO protocol)
   paired     List Classic Bluetooth devices paired with this computer (macOS)
   monitor    Keep a device connected and show its state as it changes
@@ -527,9 +527,11 @@ const ANC_HELP: &str = "\
 Usage: bluevia anc DEVICE_ID [on|off|transparency] [--discovery-timeout D] [--timeout D]
 
 Without a mode, show the current noise-control mode. With a mode, set it and
-confirm it by reading it back. Needs the OPO protocol (service
-0000079a-d102-11e1-9b23-00025b00a5a5), used by some OnePlus/OPPO earbuds;
-observed on OnePlus Nord Buds 4. No pairing or token is needed there.
+confirm it by reading it back. The Soundcore Life Q30 supports all three modes
+on macOS. Other listed Soundcore models support experimental reads only.
+
+Some OnePlus and OPPO earbuds, including OnePlus Nord Buds 4, use the OPO
+service 0000079a-d102-11e1-9b23-00025b00a5a5. No pairing or token is needed there.
 
 Over one connection: the capability query, then a mode query. Setting sends one set command
 only if the mode differs, waits 1s and queries again (once more after 2s if the

@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var audio: AudioModel
     @State private var showSaved = false
     @State private var showNearby = false
     @State private var showAll = false
@@ -19,6 +20,9 @@ struct ContentView: View {
                     Divider()
                     Link("Request Device Support…", destination: Contribution.supportURL)
                     Link("Device Compatibility…", destination: Contribution.matrixURL)
+                    Divider()
+                    Button("Check for Updates…") { Task { await UpdateCheck.run() } }
+                    Button("About BlueBud") { About.show() }
                 } label: {
                     Image(systemName: "ellipsis.circle")
                 }
@@ -31,7 +35,7 @@ struct ContentView: View {
             .padding(.top, 10)
             .padding(.bottom, 4)
             devices
-            if let message = model.message {
+            if let message = model.message ?? audio.message {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -45,7 +49,7 @@ struct ContentView: View {
             }
             .disabled(model.scanning)
             if model.isMock {
-                Text("Demo device, no Bluetooth")
+                Text("Demo devices, no Bluetooth")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
@@ -65,10 +69,10 @@ struct ContentView: View {
         let others = model.groups.filter { !$0.connected }
         let saved = others.filter { $0.primary.transport == .classic || model.isRemembered($0) }
         let nearby = others.filter { $0.primary.transport == .ble && !model.isRemembered($0) }
-        let named = nearby.filter { $0.name != nil || $0.contains(model.selected) }
-        let audio = model.sharedAudio
+        let named = nearby.filter { $0.name != nil || model.session(in: $0) != nil }
+        let shared = audio.shared
         let addresses = Set(connected.compactMap(\.connectedAddress))
-        let extra = audio.outputs.filter { !addresses.contains($0.address) }
+        let extra = shared.outputs.filter { !addresses.contains($0.address) }
         return ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if connected.isEmpty && extra.isEmpty {
@@ -83,20 +87,20 @@ struct ContentView: View {
                             if let reading = BatteryReading(parts: [], fallback: model.headsetLevels[output.address]) {
                                 BatteryBadge(reading: reading)
                             }
-                            OutputButton(model: model, output: output)
+                            outputButton(output)
                         }
                         .padding(.horizontal, 14)
-                        VolumeControl(model: model, output: output)
+                        volumeControl(output)
                     }
                 }
-                if audio.sharing || audio.outputs.count == 2 {
+                if shared.sharing || shared.outputs.count == 2 {
                     MenuDivider()
-                    Toggle(isOn: Binding(get: { model.sharedAudio.sharing }, set: { value in
-                        if value != model.sharedAudio.sharing { model.toggleSharedAudio() }
+                    Toggle(isOn: Binding(get: { audio.shared.sharing }, set: { value in
+                        if value != audio.shared.sharing { model.toggleSharedAudio() }
                     })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Shared Audio")
-                            if audio.sharing && !audio.active {
+                            if shared.sharing && !shared.active {
                                 Text("Managed by macOS").font(.caption).foregroundStyle(.secondary)
                             }
                         }
@@ -149,29 +153,76 @@ struct ContentView: View {
 
     private func rows(_ groups: [DeviceGroup]) -> some View {
         ForEach(groups) { group in
-            let expanded = group.contains(model.selected) && model.expanded
-            let output = model.sharedAudio.outputs.first { $0.address == group.connectedAddress }
-            DeviceRow(model: model, group: group, output: output)
-                .contextMenu {
-                    Button("Report Compatibility…") { model.reportCompatibility(group) }
-                    Link("Request Device Support…", destination: Contribution.supportURL)
+            let output = audio.output(for: group)
+            Group {
+                if let session = model.session(in: group) {
+                    OpenDevice(model: model, session: session, group: group,
+                               fallbackLevel: group.connectedAddress.flatMap { model.headsetLevels[$0] },
+                               remembered: model.isRemembered(group),
+                               alwaysShowsVolume: audio.shared.sharing,
+                               output: output.map(outputButton), volume: output.flatMap(volumeControl))
+                } else {
+                    DeviceRow(group: group, reading: model.reading(for: group),
+                              output: output.map(outputButton)) {
+                        model.open(group.primary)
+                    }
+                    if audio.shared.sharing, let output { volumeControl(output) }
                 }
-            if let output, expanded || model.sharedAudio.sharing {
-                VolumeControl(model: model, output: output)
             }
-            if expanded { DeviceDetails(model: model) }
+            .contextMenu {
+                Button("Report Compatibility…") { model.reportCompatibility(group) }
+                Link("Request Device Support…", destination: Contribution.supportURL)
+            }
+        }
+    }
+
+    private func outputButton(_ output: AudioOutput) -> OutputButton {
+        OutputButton(audio: audio, output: output,
+                     routed: audio.shared.routedAddresses.contains(output.address))
+    }
+
+    private func volumeControl(_ output: AudioOutput) -> VolumeControl? {
+        audio.shared.volumes[output.address].map {
+            VolumeControl(audio: audio, output: output, volume: $0)
+        }
+    }
+}
+
+/// An open device: its row and, when expanded, its controls. Observes only its own session.
+private struct OpenDevice: View {
+    let model: AppModel
+    @ObservedObject var session: DeviceSession
+    let group: DeviceGroup
+    let fallbackLevel: UInt8?
+    let remembered: Bool
+    let alwaysShowsVolume: Bool
+    let output: OutputButton?
+    let volume: VolumeControl?
+
+    var body: some View {
+        DeviceRow(group: group,
+                  reading: BatteryReading(parts: session.batteryParts, fallback: fallbackLevel),
+                  isOpen: true, expanded: session.expanded, failed: session.failed,
+                  opening: session.info.phase == .opening,
+                  firmware: session.state?.firmware, output: output) {
+            model.toggle(session)
+        }
+        if session.expanded || alwaysShowsVolume { volume }
+        if session.expanded {
+            DeviceDetails(model: model, session: session, group: group, remembered: remembered)
+                .id(ObjectIdentifier(session))
         }
     }
 }
 
 private struct OutputButton: View {
-    @ObservedObject var model: AppModel
+    let audio: AudioModel
     let output: AudioOutput
+    let routed: Bool
 
     var body: some View {
-        let routed = model.sharedAudio.routedAddresses.contains(output.address)
         let title = "Play only on \(output.name)"
-        Button { model.selectOutput(output) } label: {
+        Button { audio.select(output) } label: {
             Image(systemName: routed ? "speaker.wave.2.fill" : "speaker")
                 .foregroundStyle(routed ? Color.accentColor : Color.secondary)
                 .frame(width: 28, height: 28)
@@ -185,61 +236,64 @@ private struct OutputButton: View {
 }
 
 private struct VolumeControl: View {
-    @ObservedObject var model: AppModel
+    let audio: AudioModel
     let output: AudioOutput
+    let volume: Float
 
     var body: some View {
-        if let volume = model.sharedAudio.volumes[output.address] {
-            HStack(spacing: 8) {
-                Image(systemName: "speaker.fill")
-                Slider(value: Binding(get: { volume }, set: { model.setVolume($0, on: output) }), in: 0...1)
-                    .accessibilityLabel("\(output.name) volume")
-                Text("\(Int((volume * 100).rounded()))%").monospacedDigit().frame(width: 36, alignment: .trailing)
-            }
-            .controlSize(.small)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.leading, 50)
-            .padding(.trailing, 17)
-            .padding(.bottom, 6)
+        HStack(spacing: 8) {
+            Image(systemName: "speaker.fill")
+            Slider(value: Binding(get: { volume }, set: { audio.setVolume($0, on: output) }), in: 0...1)
+                .accessibilityLabel("\(output.name) volume")
+            Text("\(Int((volume * 100).rounded()))%").monospacedDigit().frame(width: 36, alignment: .trailing)
         }
+        .controlSize(.small)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.leading, 50)
+        .padding(.trailing, 17)
+        .padding(.bottom, 6)
     }
 }
 
 private struct DeviceRow: View {
-    @ObservedObject var model: AppModel
     let group: DeviceGroup
-    let output: AudioOutput?
+    let reading: BatteryReading?
+    var isOpen = false
+    var expanded = false
+    var failed = false
+    var opening = false
+    var firmware: String?
+    let output: OutputButton?
+    let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
-        let entry = group.primary
-        let selected = group.contains(model.selected)
-        let openable = selected || entry.transport == .ble || entry.connected
+        let openable = isOpen || group.primary.transport == .ble || group.primary.connected
         HStack(spacing: 4) {
-            Button {
-                if selected {
-                    model.expanded.toggle()
-                } else {
-                    Task { await model.open(entry) }
-                }
-            } label: {
+            Button(action: action) {
                 HStack(spacing: 8) {
-                    Image(systemName: entry.driver == "sony" && entry.name?.hasPrefix("WH-") == true ? "headphones" : "earbuds")
+                    Image(systemName: group.symbol)
                         .foregroundStyle(group.connected ? Color.white : Color.secondary)
                         .frame(width: 28, height: 28)
                         .background(group.connected ? Color.accentColor : Color.secondary.opacity(0.14), in: Circle())
-                    Text(group.name ?? entry.id)
+                    Text(group.name ?? group.primary.id)
                         .lineLimit(1)
-                        .modifier(FirmwareHover(firmware: selected ? model.state?.firmware : nil))
+                        .modifier(FirmwareHover(firmware: firmware))
                     Spacer(minLength: 0)
-                    if group.connected, let reading = model.reading(for: group) {
+                    if failed {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Couldn’t connect")
+                    }
+                    if group.connected, let reading {
                         BatteryBadge(reading: reading)
                     }
-                    if selected && model.state?.link == .opening {
+                    if opening {
                         ProgressView().controlSize(.mini)
                     } else if openable {
-                        Image(systemName: selected && model.expanded ? "chevron.down" : "chevron.right")
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                             .frame(width: 12)
@@ -250,7 +304,7 @@ private struct DeviceRow: View {
             .buttonStyle(.plain)
             .disabled(!openable)
             .help(openable ? "Show or hide device controls" : "Not connected")
-            if let output { OutputButton(model: model, output: output) }
+            output
         }
         .padding(.leading, 14)
         .padding(.trailing, 10)
@@ -281,38 +335,27 @@ private struct BatteryBadge: View {
 }
 
 private struct DeviceDetails: View {
-    @ObservedObject var model: AppModel
+    let model: AppModel
+    @ObservedObject var session: DeviceSession
+    let group: DeviceGroup
+    let remembered: Bool
     @State private var information = false
+    @State private var touch = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if model.offersNoise {
-                HStack {
-                    Text("Noise Control").font(.caption.weight(.semibold))
-                    if model.settingNoise { ProgressView().controlSize(.mini) }
-                }
-                Picker("Noise Control", selection: Binding(
-                    get: { model.pendingNoise ?? model.state?.noise?.value.mode },
-                    set: { choice in
-                        guard let choice, choice != model.state?.noise?.value.mode else { return }
-                        Task { await model.setNoise(choice) }
-                    }
-                )) {
-                    Text("Cancellation").tag(NoiseMode.on as NoiseMode?)
-                    Text("Transparency").tag(NoiseMode.transparency as NoiseMode?)
-                    Text("Off").tag(NoiseMode.off as NoiseMode?)
-                }
-                .labelsHidden()
-                .frame(maxWidth: .infinity)
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .disabled(model.settingNoise || model.state?.noise == nil)
-                if let noise = model.state?.noise, noise.value.mode == nil {
-                    Text(noise.value.description).font(.caption)
-                }
+            if let notice = session.notice {
+                Text(notice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            if let parts = model.state?.battery?.value.parts,
-               parts.contains(where: { $0.known && ["left", "right", "case"].contains($0.name ?? "") }) {
+            if session.failed {
+                Button("Try Again") { model.open(session.entry, remember: false) }
+                    .controlSize(.small)
+            }
+            let parts = session.batteryParts
+            if parts.contains(where: { $0.known && ["left", "right", "case"].contains($0.name ?? "") }) {
                 HStack(spacing: 9) {
                     ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
                         if let reading = BatteryReading(part: part) {
@@ -324,32 +367,54 @@ private struct DeviceDetails: View {
                     }
                 }
             }
+            if session.offersNoiseStatus {
+                LabeledContent("Noise mode", value: session.state?.noise?.value.description ?? "Unknown")
+                    .font(.caption)
+                Text("Experimental · Read only").font(.caption).foregroundStyle(.secondary)
+            } else if session.offersNoise {
+                HStack {
+                    Text("Noise Control").font(.caption.weight(.semibold))
+                    if session.settingNoise { ProgressView().controlSize(.mini) }
+                }
+                ModeSelector(
+                    label: "Noise Control",
+                    choices: [(.on, "Cancellation"), (.transparency, "Transparency"), (.off, "Off")],
+                    selection: session.pendingNoise ?? session.state?.noise?.value.mode
+                ) { choice in
+                    Task { await session.setNoise(choice) }
+                }
+                .disabled(session.settingNoise || session.state?.noise == nil)
+                if let noise = session.state?.noise, noise.value.mode == nil {
+                    Text(noise.value.description).font(.caption)
+                }
+            }
+            if session.offersEqualizer || session.offersGestures {
+                EarbudSettings(session: session, expanded: $touch)
+            }
+            Divider()
             DisclosureGroup("Device Information", isExpanded: $information) {
                 VStack(alignment: .leading, spacing: 6) {
-                    if let state = model.state {
-                        LabeledContent("Model", value: state.model ?? model.selectedGroup?.name ?? "Unknown")
+                    if let state = session.state {
+                        LabeledContent("Model", value: state.model ?? group.name ?? "Unknown")
                         if let firmware = state.firmware { LabeledContent("Firmware", value: firmware) }
                         if let driver = state.driver { LabeledContent("Driver", value: driver) }
-                        if let reason = state.closedReason { Text(reason) }
                     }
-                    if let group = model.selectedGroup {
-                        Toggle("Open automatically when connected", isOn: Binding(
-                            get: { model.isRemembered(group) },
-                            set: { model.setRemembered(group.id, $0) }
-                        ))
-                    }
-                    if let group = model.selectedGroup {
-                        Button("Report Compatibility…") { model.reportCompatibility(group) }
-                    }
+                    Toggle("Open automatically when connected", isOn: Binding(
+                        get: { remembered },
+                        set: { model.setRemembered(group, $0) }
+                    ))
+                    Button("Report Compatibility…") { model.reportCompatibility(group) }
                     Link("Request Device Support…", destination: Contribution.supportURL)
-                    Button("Close Controls") { model.close() }
+                    Button("Close Controls") { model.close(session) }
                 }
                 .padding(.top, 6)
             }
             .font(.caption)
         }
+        .onChange(of: information) { _, open in if open { touch = false } }
+        .onChange(of: touch) { _, open in if open { information = false } }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.vertical, 10)
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
         .padding(.horizontal, 8)
         .padding(.bottom, 4)

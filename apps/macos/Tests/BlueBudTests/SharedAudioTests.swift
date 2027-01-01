@@ -13,10 +13,14 @@ final class SharedAudioTests: XCTestCase {
         var selected: UInt32 = 1
         var destroyed: [UInt32] = []
         var failSelection = false
+        var failListing = false
         var members: [UInt32: Set<UInt32>] = [3: [1, 2]]
         func activeMembers(of id: UInt32) -> Set<UInt32> { members[id] ?? [] }
 
-        func bluetoothOutputs() -> [AudioOutput] { outputs }
+        func bluetoothOutputs() throws -> [AudioOutput] {
+            if failListing { throw NSError(domain: "Test", code: 2) }
+            return outputs
+        }
         func current() -> UInt32 { selected }
         func select(_ id: UInt32) throws {
             if failSelection { throw NSError(domain: "Test", code: 1) }
@@ -27,6 +31,37 @@ final class SharedAudioTests: XCTestCase {
             return 3
         }
         func destroy(_ id: UInt32) { destroyed.append(id) }
+    }
+
+    @MainActor
+    func testARecoveredRefreshClearsOnlyItsOwnError() {
+        let router = Router()
+        let audio = AudioModel(shared: SharedAudio(audio: router))
+        router.failListing = true
+        audio.refresh()
+        XCTAssertNotNil(audio.message)
+        router.failListing = false
+        audio.refresh()
+        XCTAssertNil(audio.message)
+        // A failed action stays visible across later refreshes.
+        audio.setVolume(2, on: router.outputs[0])
+        XCTAssertNotNil(audio.message)
+        audio.refresh()
+        XCTAssertNotNil(audio.message)
+        // Asking for a refresh, or an action that works, settles it.
+        audio.refresh(requested: true)
+        XCTAssertNil(audio.message)
+        audio.setVolume(2, on: router.outputs[0])
+        XCTAssertNotNil(audio.message)
+        audio.setVolume(0.3, on: router.outputs[0])
+        XCTAssertNil(audio.message)
+        // A refresh error that replaced an action's error goes with the next success.
+        audio.setVolume(2, on: router.outputs[0])
+        router.failListing = true
+        audio.refresh()
+        router.failListing = false
+        audio.refresh()
+        XCTAssertNil(audio.message)
     }
 
     func testOnlyBluetoothAddressesAreEligibleForCachedBatteryLookups() {

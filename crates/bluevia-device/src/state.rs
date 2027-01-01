@@ -53,6 +53,8 @@ pub struct DeviceState {
     /// The driver serving the device, once chosen.
     pub driver: Option<&'static str>,
     pub capabilities: Capabilities,
+    /// Whether a live view has to ask for the battery from time to time.
+    pub battery_needs_polling: bool,
     pub battery: Option<Observed<BatteryStatus>>,
     /// The last known level of each battery part that reported one.
     pub battery_last_known: Vec<LastKnown>,
@@ -66,6 +68,7 @@ impl Default for DeviceState {
             connection: Connection::Opening,
             driver: None,
             capabilities: Capabilities::default(),
+            battery_needs_polling: false,
             battery: None,
             battery_last_known: Vec::new(),
             noise: None,
@@ -119,6 +122,8 @@ impl DeviceState {
                     at,
                 });
             }
+            // Presets are read on demand and have no live notification stream.
+            Answer::Equalizer { .. } => {}
             Answer::Gestures(table) => {
                 self.gestures = Some(Observed {
                     value: table.clone(),

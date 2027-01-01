@@ -5,14 +5,26 @@ pub enum Feature {
     Battery,
     Noise,
     Gestures,
+    Equalizer,
+    NoiseStatus,
 }
 
 impl Feature {
+    pub const ALL: [Self; 5] = [
+        Self::Battery,
+        Self::Noise,
+        Self::Gestures,
+        Self::Equalizer,
+        Self::NoiseStatus,
+    ];
+
     pub fn code(self) -> &'static str {
         match self {
             Self::Battery => "battery",
             Self::Noise => "noise",
             Self::Gestures => "gestures",
+            Self::Equalizer => "equalizer",
+            Self::NoiseStatus => "noise_status",
         }
     }
 }
@@ -24,6 +36,7 @@ pub enum Protocol {
     BatteryService,
     HeadsetBattery,
     Sony,
+    Soundcore,
 }
 
 impl Protocol {
@@ -33,6 +46,7 @@ impl Protocol {
             Self::HeadsetBattery => "headset_battery",
             Self::BatteryService => "battery_service",
             Self::Sony => "sony",
+            Self::Soundcore => "soundcore",
         }
     }
 }
@@ -117,7 +131,7 @@ pub struct BatteryStatus {
 /// A noise mode as reported by the device: its bytes and their meaning when known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportedMode {
-    /// OPO: the mode byte. Sony: the noise-control type and its values.
+    /// OPO and Soundcore: the mode byte. Sony: the noise-control type and its values.
     pub raw: Vec<u8>,
     pub mode: Option<NoiseMode>,
     description: String,
@@ -129,7 +143,10 @@ impl ReportedMode {
     }
 
     pub fn from_opo_with_profile(raw: u8, profile: bluevia_opo::NoiseProfile) -> Self {
-        let mode = profile.from_reported(raw).map(NoiseMode::from_opo);
+        Self::single_byte(raw, profile.from_reported(raw).map(NoiseMode::from_opo))
+    }
+
+    pub(crate) fn single_byte(raw: u8, mode: Option<NoiseMode>) -> Self {
         Self {
             raw: vec![raw],
             mode,

@@ -99,11 +99,7 @@ pub fn outcome(
             Outcome::Devices { groups } => {
                 writeln!(out, "NAME  CONN  TRANSPORT  PRIMARY_ID")?;
                 for group in groups {
-                    if let Some(primary) = group
-                        .entries
-                        .iter()
-                        .find(|entry| entry.key() == group.primary_key)
-                    {
+                    if let Some(primary) = group.primary() {
                         writeln!(
                             out,
                             "{}  {}  {}  {}",
@@ -233,6 +229,7 @@ pub fn outcome(
                     crate::battery::Protocol::Opo => "OPO protocol (OnePlus/OPPO)",
                     crate::battery::Protocol::BatteryService => "Battery Service (180f)",
                     crate::battery::Protocol::HeadsetBattery => "macOS headset battery",
+                    crate::battery::Protocol::Soundcore => "Soundcore (RFCOMM)",
                     crate::battery::Protocol::Sony => "Sony protocol (RFCOMM)",
                 };
                 writeln!(out, "Device   {}", device.label())?;

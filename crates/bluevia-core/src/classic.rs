@@ -8,6 +8,9 @@ use crate::link::ByteLink;
 use crate::{Operation, Uuid};
 use serde::{Deserialize, Serialize};
 
+/// The standard Serial Port service. Unrelated devices share it, so it identifies none.
+pub const SERIAL_PORT: Uuid = Uuid::from_u128(0x00001101_0000_1000_8000_00805f9b34fb);
+
 /// A device paired with this computer, as the OS reports it. Nothing is sent to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClassicDevice {

@@ -160,3 +160,83 @@ and no setting changes were sent. The app's successful reads were observed
 through its UI; device identifiers and raw daemon logs remain gitignored.
 The historical connection issue is [#1](https://github.com/leue21/bluevia/issues/1);
 it was closed as completed on 2026-12-01 after the user confirmed operation.
+
+## OPO equalizer presets (experimental)
+
+The Nord Buds 4 HeyMelody capture contains two empty-payload preset reads
+(command `010F`) with a successful status and index zero in both replies.
+The capture contains no `0406` preset writes. The implementation uses a single
+index byte for a write, requires a success acknowledgement and checks a fresh
+read with a different sequence. It rejects unknown profiles and indices, and
+never retries a write. The acknowledgement shape and nonzero index meanings
+still need hardware verification. Read-back alone cannot verify the label.
+
+[OPPO](https://www.oppo.com/en/accessories/enco-air4/) and
+[OnePlus](https://www.oneplus.in/oneplus-nord-buds-4) describe the user-facing
+presets. Protocol references include PairFree’s
+[command notes](https://github.com/Omega-Destroyer/PairFree/blob/HEAD/docs/oneplus/PROTOCOL.md)
+and [model catalog](https://github.com/Omega-Destroyer/PairFree/blob/HEAD/docs/oneplus/MODELS.md).
+Preset selection is separate from custom EQ storage. No custom curve is written.
+
+To verify, select each preset in HeyMelody, read it in BlueBud and compare names.
+Then select a different preset in BlueBud and check the selection in HeyMelody.
+Restore the original preset and record the firmware and transport with the results.
+
+## Experimental OPO profiles
+
+The [experimental profiles](../devices/opo-experimental.json) identify earbuds
+by full Bluetooth product name or the three-byte product ID from OPO command
+`0103`. The normal OPO service and transport checks still apply. These profiles
+use the existing battery query and interpret the basic noise-status bitmap
+when available. They have no hardware verification in Bluevia.
+
+The `anc` field gives the mask for noise cancellation. For mask 1, Off is 2.
+For mask 2, Off is 1. Transparency is 4 for both groups. Other values, including
+the Nord Buds 4 specific value 16, remain unknown. The driver refuses noise
+changes and preset selection for these profiles. No control transport preference
+is inferred from the brand.
+
+The product identifiers and mode indices were checked against the
+[PairFree model reference](https://github.com/Omega-Destroyer/PairFree/blob/401e3771548fe5b93657216fcc9e1f4c8ab21d5d/data/oneplus/devices.json)
+and its [protocol documentation](https://github.com/Omega-Destroyer/PairFree/blob/401e3771548fe5b93657216fcc9e1f4c8ab21d5d/docs/oneplus/PROTOCOL.md).
+PairFree’s [Buds Pro 2 tests](https://github.com/Omega-Destroyer/PairFree/blob/401e3771548fe5b93657216fcc9e1f4c8ab21d5d/docs/oneplus/VIRTUAL_TESTING.md)
+used a virtual device. Bluevia implements its own decoding and tests.
+
+To verify a profile, compare battery levels and each mode with HeyMelody.
+Change modes using the earbuds or HeyMelody and read them in BlueBud or with
+`bluevia anc <device-id>`. Record transport, firmware and results in a
+[compatibility report](../CONTRIBUTING.md). Run `make compatibility` after
+editing profiles. The generated Rust file and compatibility list must stay
+in sync. Record actual tests separately under the manufacturer's directory.
+
+## Experimental Soundcore profiles
+
+On macOS, the [model list](../devices/soundcore-profiles.json) gives the
+canonical Bluetooth name, any accepted aliases and whether the model takes
+changes (`control`). Matching ignores
+case and requires both a headset audio service and Serial Port (0x1101).
+Battery reads still use the macOS cache.
+
+For a connected match, `bluevia anc '<paired-address>'` opens RFCOMM,
+requests state (01 01), checks the frame length and additive checksum, and
+reads byte 35 of the state payload (0 ANC, 1 transparency, 2 off). Other
+values remain unknown. The CLI closes the channel after the request. BlueBud
+keeps it open and reads the state again after a mode-update packet (06 01, from
+OpenSCQ30; not yet seen on hardware). If the channel drops or is refused, the
+mode is unknown until it is open again. BlueBud retries after 3 s, doubling the
+pause up to 60 s. The driver omits personal settings and serial data from the result. Only the Q30 enables writes. Bluevia reads
+the four sound-mode bytes, changes the first byte, sends the block once
+with command 06 81, then checks a fresh state reply after 350 ms. Compare the reading with each physical mode before reporting
+compatibility, including the exact model and firmware if known.
+
+On a Life Q30 tested with macOS, the battery read returned 50%. The
+first serial lookup selected the OTA1 service and timed out. Matching
+the Serial Port service class in SDP attribute 0x0001 yielded a 70-byte
+state reply. Bluevia reported mode 2 (Off) and closed the channel cleanly.
+After noise cancellation was enabled with the physical button, a second
+read returned mode 0 (ANC). Switching to transparency returned mode 1.
+Bluevia then set Off, ANC and Transparency in sequence. Each state read
+confirmed the requested mode. A separate connection confirmed Transparency.
+
+Protocol references include [PairFree's Soundcore notes](https://github.com/Omega-Destroyer/PairFree/blob/401e3771548fe5b93657216fcc9e1f4c8ab21d5d/docs/soundcore/PROTOCOL.md)
+and [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30).

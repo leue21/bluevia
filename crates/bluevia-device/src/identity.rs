@@ -54,6 +54,21 @@ pub struct DeviceGroup {
     pub connected: bool,
 }
 
+impl DeviceGroup {
+    pub fn contains(&self, endpoint: &Endpoint) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.transport == endpoint.transport && entry.id == endpoint.id)
+    }
+
+    /// The endpoint to open.
+    pub fn primary(&self) -> Option<&Endpoint> {
+        self.entries
+            .iter()
+            .find(|entry| entry.key() == self.primary_key)
+    }
+}
+
 fn root(parents: &[usize], mut index: usize) -> usize {
     while parents[index] != index {
         index = parents[index];
@@ -278,6 +293,23 @@ mod tests {
         }
     }
     #[test]
+    fn sony_neckband_and_linkbuds_aliases_require_exact_names_and_service() {
+        for name in [
+            "WI-1000XM2",
+            "LinkBuds",
+            "LinkBuds S",
+            "LinkBuds Open",
+            "LinkBuds Fit",
+        ] {
+            let classic = endpoint("classic", Some(name), Transport::Classic, Some("sony"));
+            let ble = endpoint("ble", Some(&format!("LE_{name}")), Transport::Ble, None);
+            assert_eq!(group(&[classic.clone(), ble.clone()], &[]).len(), 1);
+            let mut generic = classic;
+            generic.driver = Some("headset".into());
+            assert_eq!(group(&[generic, ble], &[]).len(), 2);
+        }
+    }
+    #[test]
     fn alias_hints_require_driver_evidence_and_unambiguous_endpoints() {
         let (classic, ble) = sony();
         let mut other = classic.clone();
@@ -339,6 +371,8 @@ mod tests {
         for (name, preferred) in [
             ("OPPO Enco Air4", Transport::Classic),
             ("OnePlus Nord Buds 4", Transport::Ble),
+            ("OnePlus Buds Pro 2", Transport::Ble),
+            ("OPPO Enco Air4 Pro", Transport::Ble),
         ] {
             let entries = [
                 endpoint("ble", Some(name), Transport::Ble, None),

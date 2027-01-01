@@ -58,22 +58,28 @@ struct DeviceNotificationView: View {
     }
 }
 
-/// One transient panel: it never activates the app or intercepts pointer input.
+/// One transient panel, showing one device after another: it never activates the app or intercepts pointer input.
 @MainActor
 final class DeviceNotificationPresenter {
     private var panel: NSPanel?
-    private var current: DeviceNotification?
+    private var queue = DeviceNotificationQueue()
     private var dismissal: Task<Void, Never>?
 
     func show(_ notification: DeviceNotification) {
+        if queue.add(notification) { present(notification) }
+    }
+
+    private func present(_ notification: DeviceNotification) {
         dismissal?.cancel()
         let panel = panel ?? makePanel()
         self.panel = panel
-        current = notification
         panel.contentView = NSHostingView(rootView: DeviceNotificationView(notification: notification))
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }
             ?? NSScreen.main
-        guard let screen else { return }
+        guard let screen else {
+            queue = DeviceNotificationQueue()
+            return
+        }
         let frame = screen.visibleFrame
         panel.setFrame(NSRect(x: frame.maxX - 322 - 16, y: frame.maxY - 74 - 10,
                               width: 322, height: 74), display: true)
@@ -81,21 +87,19 @@ final class DeviceNotificationPresenter {
         dismissal = Task { [weak self] in
             do { try await Task.sleep(nanoseconds: 3_000_000_000) }
             catch { return }
-            self?.panel?.orderOut(nil)
-            self?.current = nil
+            guard let self else { return }
+            if let next = self.queue.next() {
+                self.present(next)
+            } else {
+                self.panel?.orderOut(nil)
+            }
         }
     }
 
     /// Fill in a late battery/noise reply without extending the notification's lifetime.
     func refresh(_ notification: DeviceNotification) {
-        guard let current, current.reason != .lowBattery, current.deviceID == notification.deviceID,
-              let panel, panel.isVisible else { return }
-        let updated = DeviceNotification(
-            deviceID: notification.deviceID, name: notification.name,
-            subtitle: notification.subtitle, symbol: notification.symbol,
-            batteryPercent: notification.batteryPercent, reason: current.reason)
-        self.current = updated
-        panel.contentView = NSHostingView(rootView: DeviceNotificationView(notification: updated))
+        guard queue.refresh(notification), let current = queue.current else { return }
+        panel?.contentView = NSHostingView(rootView: DeviceNotificationView(notification: current))
     }
 
     private func makePanel() -> NSPanel {

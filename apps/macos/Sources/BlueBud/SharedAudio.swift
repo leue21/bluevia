@@ -65,6 +65,11 @@ struct SharedAudio {
         updateRoute([output.id])
     }
 
+    func hasSameContent(as other: SharedAudio) -> Bool {
+        outputs == other.outputs && routedAddresses == other.routedAddresses
+            && volumes == other.volumes && session?.id == other.session?.id
+    }
+
     var pair: [AudioOutput] { session?.pair ?? outputs }
 
     init(audio: AudioRouting = MacAudio()) {

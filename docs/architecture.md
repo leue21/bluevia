@@ -291,14 +291,36 @@ Steps, each keeping the CLI and all tests working:
    the Swift files.
 5. Done (first version): `apps/macos`, BlueBud (named Bluevia until 2026-11-30;
    the CLI and libraries keep `bluevia`), a SwiftUI `MenuBarExtra` app built with
-   SwiftPM and `build.sh` (no Xcode project). It lists devices, opens one,
-   shows battery and noise mode live with their origin, and switches noise mode
-   on the user's choice; `--mock` uses the demo device. It uses
+   SwiftPM and `build.sh` (no Xcode project). It lists devices, opens
+   several at once, shows battery and noise mode live, and switches noise mode
+   on the user's choice; `--mock` uses the demo devices. It uses
    `ObservableObject` rather than the `@Observable` macro, so it builds without
    macro plugins. Hardware checks now cover Nord Buds 4, Enco Air4, and
    WH-1000XM5. macOS CI builds the app and runs Swift tests with synthetic data.
    Release tooling packages an Apple Silicon app with licenses and generates
    the `bluebud` Homebrew cask; signing is ad hoc until notarization is set up.
+
+## Device manager: which connections to keep (2027-01-01)
+
+`bluevia-device::manager` decides which devices are open: automatic opening of
+remembered devices, retries, the change from BLE to Classic when BLE stays
+silent, and one session per logical device. It performs no I/O. Callers pass in
+listings, link events and the time, and carry out the returned actions, so each
+rule is tested without a runtime or waiting. This is the caller's reconnection
+policy mentioned under "Connection lifecycle".
+
+`DeviceManager` in `bluevia-ffi` carries the actions out, takes the first
+readings and refreshes batteries that a driver marks as not reported by the
+device (`battery_needs_polling`). The app calls `poll` regularly and after
+system events, shows the `overview` and stores the preferences. The CLI does not
+use the manager; its commands open one device and end.
+
+The app contains no brand checks. Drivers report features, and
+`bluevia-device::profiles` tells headphones from earbuds.
+
+`bluevia-mock::SimulatedEarbuds` answers the OPO protocol and can drop its link,
+hold back replies, leave and report changes on its own. `Bluevia.simulator()`
+exposes it to Swift tests. It reproduces documented frames, not real timing.
 
 ## Next milestones
 

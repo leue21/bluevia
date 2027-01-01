@@ -101,3 +101,7 @@ footer span { margin-right: auto }
   select, button { padding: 10px 7px }
   footer span { margin: 0 }
 }
+#experimental { margin-top: 32px }
+#experimental p { font-size: 16px; margin-top: 6px }
+#experimental ul { display: grid; grid-template-columns: repeat(auto-fit,minmax(215px,1fr)); gap: 8px; padding: 0; list-style: none }
+#experimental li { padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; font-size: 15px }

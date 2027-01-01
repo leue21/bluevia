@@ -29,7 +29,7 @@ impl Driver for OpoDriver {
         present
             && matches!(
                 feature,
-                Feature::Battery | Feature::Noise | Feature::Gestures
+                Feature::Battery | Feature::Noise | Feature::Gestures | Feature::Equalizer
             )
     }
 
@@ -85,14 +85,6 @@ impl OpoClassicDriver {
     };
 }
 
-static NORD_BUDS_4: OpoClassicDriver = OpoClassicDriver {
-    profile: opo::NoiseProfile::NordBuds4,
-};
-
-static ENCO_AIR4: OpoClassicDriver = OpoClassicDriver {
-    profile: opo::NoiseProfile::EncoAir4,
-};
-
 impl crate::classic::ClassicDriver for OpoClassicDriver {
     fn name(&self) -> &'static str {
         "opo"
@@ -103,8 +95,18 @@ impl crate::classic::ClassicDriver for OpoClassicDriver {
         device: &bluevia_core::classic::ClassicDevice,
     ) -> Option<&'static dyn crate::classic::ClassicDriver> {
         match opo::NoiseProfile::for_name(device.name.as_deref()) {
-            opo::NoiseProfile::NordBuds4 => Some(&NORD_BUDS_4),
-            opo::NoiseProfile::EncoAir4 => Some(&ENCO_AIR4),
+            opo::NoiseProfile::NordBuds4 => Some(&OpoClassicDriver {
+                profile: opo::NoiseProfile::NordBuds4,
+            }),
+            opo::NoiseProfile::EncoAir4 => Some(&OpoClassicDriver {
+                profile: opo::NoiseProfile::EncoAir4,
+            }),
+            opo::NoiseProfile::ReadOnlyAnc1 => Some(&OpoClassicDriver {
+                profile: opo::NoiseProfile::ReadOnlyAnc1,
+            }),
+            opo::NoiseProfile::ReadOnlyAnc2 => Some(&OpoClassicDriver {
+                profile: opo::NoiseProfile::ReadOnlyAnc2,
+            }),
             opo::NoiseProfile::Unknown => None,
         }
     }
@@ -116,8 +118,13 @@ impl crate::classic::ClassicDriver for OpoClassicDriver {
     fn offers(&self, feature: Feature) -> bool {
         matches!(
             feature,
-            Feature::Battery | Feature::Noise | Feature::Gestures
+            Feature::Battery | Feature::Noise | Feature::Gestures | Feature::Equalizer
         )
+    }
+
+    /// Over Classic, charging changes are not always reported.
+    fn battery_needs_polling(&self) -> bool {
+        true
     }
 
     fn machine(&self, limit: Duration) -> Box<dyn Machine> {
@@ -283,6 +290,7 @@ impl Machine for OpoMachine {
             Query::Battery => Request::Battery,
             Query::Noise(None) => Request::ReadNoise,
             Query::Noise(Some(mode)) => Request::SetNoise(mode.to_opo()),
+            Query::Equalizer(target) => Request::Equalizer(target),
             Query::Gestures => Request::Gestures,
         };
         self.query = Some(query);
@@ -297,18 +305,26 @@ impl Machine for OpoMachine {
 
     fn capabilities(&self) -> Option<crate::feature::Capabilities> {
         let mut features = vec![Feature::Battery];
+        if !self.profile.presets().is_empty() {
+            features.push(Feature::Equalizer);
+        }
         if self.profile != opo::NoiseProfile::Unknown
             && self
                 .session
                 .capabilities()
                 .is_none_or(|bits| bits.contains(&8))
         {
-            features.push(Feature::Noise);
+            features.push(if self.profile.is_read_only() {
+                Feature::NoiseStatus
+            } else {
+                Feature::Noise
+            });
         }
-        if self
-            .session
-            .capabilities()
-            .is_none_or(|bits| bits.contains(&3))
+        if !self.profile.is_read_only()
+            && self
+                .session
+                .capabilities()
+                .is_none_or(|bits| bits.contains(&3))
         {
             features.push(Feature::Gestures);
         }
@@ -348,6 +364,7 @@ fn answer(query: Option<Query>, response: Response, profile: opo::NoiseProfile) 
             mode: ReportedMode::from_opo_with_profile(current, profile),
             changed,
         }),
+        Response::Equalizer { current, presets } => Answer::Equalizer { current, presets },
         Response::Gestures { bindings, raw } => Answer::Gestures(GestureTable {
             bindings: bindings.into_iter().map(Into::into).collect(),
             raw,
@@ -384,7 +401,9 @@ fn to_error(error: SessionError, limit: Duration) -> Error {
             ErrorKind::Timeout,
             format!("no {what} reply within {}", format_duration(limit)),
         ),
-        SessionError::UnknownNoiseProfile => Error::new(ErrorKind::Unsupported, error.to_string()),
+        SessionError::UnknownNoiseProfile | SessionError::UnsupportedPreset => {
+            Error::new(ErrorKind::Unsupported, error.to_string())
+        }
         SessionError::Busy => Error::new(ErrorKind::Busy, error.to_string()),
         other => Error::new(ErrorKind::Backend, other.to_string()),
     }
@@ -547,6 +566,8 @@ mod tests {
         for (name, expected) in [
             ("OPPO Enco Air4", Some(NoiseMode::On)),
             ("OnePlus Nord Buds 4", Some(NoiseMode::Off)),
+            ("OnePlus Nord Buds 2", Some(NoiseMode::On)),
+            ("OPPO Enco Air4 Pro", Some(NoiseMode::Off)),
             ("Other OPPO earbuds", None),
         ] {
             let device = bluevia_core::classic::ClassicDevice {
@@ -557,6 +578,12 @@ mod tests {
             let default = &OpoClassicDriver::DEFAULT;
             let driver = default.for_device(&device).unwrap_or(default);
             let mut machine = driver.machine(Duration::from_secs(5));
+            if opo::NoiseProfile::for_name(Some(name)).is_read_only() {
+                assert_eq!(
+                    machine.capabilities().unwrap().features,
+                    [Feature::Battery, Feature::NoiseStatus]
+                );
+            }
             let push = opo::Frame::new(opo::command::NOTIFY, 0, vec![3, 1, 1, 1])
                 .encode()
                 .unwrap();

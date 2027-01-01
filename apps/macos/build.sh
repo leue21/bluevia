@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds BlueBud.app: the Rust library, its Swift bindings, the Swift app, the bundle.
 #   ./build.sh            release build into build/BlueBud.app
-#   open build/BlueBud.app --args --mock   runs with the demo device
+#   open build/BlueBud.app --args --mock   runs with the demo devices
 set -eu
 cd "$(dirname "$0")"
 ROOT=../..

@@ -107,14 +107,13 @@ pub async fn nearby(
     Ok(devices)
 }
 
-/// The device `id`: one the OS holds, or else the first matching advertisement within
-/// `limit`.
-pub async fn find(
+/// The device `id` if the OS holds it. Does not scan, so it can run beside a scan.
+pub async fn find_held(
     adapter: &dyn Adapter,
     id: &DeviceId,
     limit: Duration,
     timer: &dyn Timer,
-) -> Result<DiscoveredDevice> {
+) -> Result<Option<DiscoveredDevice>> {
     let held = bounded(
         timer,
         limit,
@@ -122,7 +121,19 @@ pub async fn find(
         adapter.connected(&lookup_services()),
     )
     .await?;
-    if let Some(device) = held.into_iter().find(|d| d.advertisement.id == *id) {
+    Ok(held.into_iter().find(|d| d.advertisement.id == *id))
+}
+
+/// The device `id`: one the OS holds, or else the first matching advertisement within
+/// `limit`. An adapter runs one scan at a time; callers that open several devices at once
+/// serialize this.
+pub async fn find(
+    adapter: &dyn Adapter,
+    id: &DeviceId,
+    limit: Duration,
+    timer: &dyn Timer,
+) -> Result<DiscoveredDevice> {
+    if let Some(device) = find_held(adapter, id, limit, timer).await? {
         return Ok(device);
     }
     let deadline = timer.now() + limit;
@@ -189,7 +200,7 @@ pub async fn classic_entries(
     for device in paired(adapter, timer, limit).await? {
         let cached =
             crate::classic::cached_services(adapter, &device.address, timer, limit).await?;
-        let driver = crate::classic::cached_driver(&cached);
+        let driver = crate::classic::named_driver(&cached, device.name.as_deref());
         entries.push(ClassicEntry { device, driver });
     }
     Ok(entries)

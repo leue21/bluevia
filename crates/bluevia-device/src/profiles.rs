@@ -12,7 +12,15 @@ pub fn is_alias(ble: &Endpoint, classic: &Endpoint) -> bool {
         return false;
     };
     match classic.driver.as_deref() {
-        Some("sony") if name.starts_with("WH-") || name.starts_with("WF-") => {
+        Some("sony")
+            if ["WH-", "WF-", "WI-"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+                || matches!(
+                    name,
+                    "LinkBuds" | "LinkBuds S" | "LinkBuds Open" | "LinkBuds Fit"
+                ) =>
+        {
             ble.name.as_deref() == Some(&format!("LE_{name}"))
         }
         Some("opo")
@@ -33,4 +41,18 @@ pub fn preferred_endpoint(entries: &[Endpoint]) -> Option<&Endpoint> {
                     && bluevia_opo::NoiseProfile::for_name(entry.name.as_deref())
                         == bluevia_opo::NoiseProfile::EncoAir4))
     })
+}
+
+/// Whether the endpoint is worn over or on the ears rather than in them, as far as its
+/// driver and name tell.
+pub fn is_headphones(entry: &Endpoint) -> bool {
+    match entry.driver.as_deref() {
+        // Every listed Soundcore model is.
+        Some("soundcore") => true,
+        Some("sony") => entry
+            .name
+            .as_deref()
+            .is_some_and(|name| name.starts_with("WH-")),
+        _ => false,
+    }
 }

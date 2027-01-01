@@ -1,0 +1,10 @@
+[
+  {"names": ["Soundcore Life Q20", "Soundcore Q20"], "control": false},
+  {"names": ["Soundcore Life Q20+"], "control": false},
+  {"names": ["Soundcore Life Q20+ SE"], "control": false},
+  {"names": ["Soundcore Life Q30", "Soundcore Q30"], "control": true},
+  {"names": ["Soundcore Life Q35", "Soundcore Q35"], "control": false},
+  {"names": ["Soundcore Life Tune", "Soundcore Tune"], "control": false},
+  {"names": ["Soundcore Life Tune XR"], "control": false},
+  {"names": ["Soundcore Life Tune Pro"], "control": false}
+]

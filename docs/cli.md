@@ -80,6 +80,10 @@ bluevia paired
 bluevia battery 00-00-5e-00-53-01
 bluevia anc 00-00-5e-00-53-01
 
+# Soundcore Life Q30 on macOS. Use the address from bluevia paired.
+bluevia anc '<paired-address>'
+bluevia anc '<paired-address>' transparency
+
 # Tap-gesture assignments per bud and context (read only).
 bluevia gestures '<device-id>'
 

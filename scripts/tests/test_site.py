@@ -22,6 +22,11 @@ class SiteTests(unittest.TestCase):
                 elif not link.startswith("https://"):
                     self.assertTrue((output / link).exists(), link)
             self.assertTrue((output / "social.jpg").is_file())
+            self.assertNotIn("<li>Soundcore Life Q30</li>", page)
+            self.assertIn('data-model="Soundcore Life Q30"', page)
+            self.assertIn("<li>Soundcore Life Q20+</li>", page)
+            self.assertIn("<li>OPPO Enco Air4 Pro</li>", page)
+            self.assertNotIn('data-model="OPPO Enco Air4 Pro"', page)
 
     def test_one_searchable_row_per_test(self):
         import json
