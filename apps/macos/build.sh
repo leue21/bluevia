@@ -33,13 +33,22 @@ if EXTRACTOR=$(xcrun -f appintentsmetadataprocessor 2>/dev/null); then
     LISTS=build/appintents
     mkdir -p "$LISTS"
     find "$PWD/Sources/BlueBud" -name '*.swift' > "$LISTS/sources"
-    # SwiftPM writes the intents' constant values next to the release objects.
-    find -L "$PWD/.build/out/Intermediates.noindex/BlueBud.build/Release" \
-        -ipath '*/BlueBud-p.build/*' -name '*.swiftconstvalues' > "$LISTS/values" 2>/dev/null || true
-    if [ ! -s "$LISTS/values" ]; then
-        echo "no App Intents values from SwiftPM; Shortcuts would not find BlueBud's actions" >&2
-        exit 1
-    fi
+    # The intents' constant values come from the compiler. Only newer SwiftPM versions ask
+    # for them, so this compiles the app once more for the values alone.
+    echo '["AppEntity","AppEnum","AppIntent","AppIntentsPackage","AppShortcutsProvider","DynamicOptionsProvider","EntityQuery","TransientEntity"]' \
+        > "$LISTS/protocols.json"
+    rm -f "$LISTS/BlueBud.swiftconstvalues"
+    values() {
+        xcrun --sdk macosx swiftc -swift-version 5 -target arm64-apple-macos14.0 \
+            -I Sources/bluevia_ffiFFI -I "$LISTS" "$@"
+    }
+    values -emit-module -parse-as-library -suppress-warnings -module-name BlueviaFFI \
+        -o "$LISTS/BlueviaFFI.swiftmodule" Sources/BlueviaFFI/bluevia_ffi.swift
+    values -c -wmo -parse-as-library -suppress-warnings -module-name BlueBud \
+        -o "$LISTS/BlueBud.o" -emit-const-values-path "$LISTS/BlueBud.swiftconstvalues" \
+        -Xfrontend -const-gather-protocols-file -Xfrontend "$LISTS/protocols.json" \
+        Sources/BlueBud/*.swift
+    echo "$PWD/$LISTS/BlueBud.swiftconstvalues" > "$LISTS/values"
     "$EXTRACTOR" --output "$APP/Contents/Resources" --toolchain-dir "${EXTRACTOR%/usr/bin/*}" \
         --module-name BlueBud --sdk-root "$(xcrun --sdk macosx --show-sdk-path)" \
         --xcode-version "$(xcodebuild -version | awk '/Build version/{print $3}')" \
