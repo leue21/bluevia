@@ -59,6 +59,10 @@ Update `CHANGELOG.md` and build/test BlueBud separately. Commit those changes
 before tagging. Use `vX.Y.Z` tags matching
 the workspace version; leave existing release tags unchanged.
 
+`.github/workflows/audit.yml` checks `Cargo.lock` against the RustSec advisories when
+it changes and every week. Run it locally with `cargo audit`. The `random_input` tests
+feed damaged messages to the protocol decoders; a failure names the seed to repeat.
+
 Pushing a version tag releases the `bluevia` CLI and BlueBud:
 
 ```sh
@@ -102,8 +106,8 @@ does not remove the published release; rerun the failed job after fixing access.
 Generate a formula locally with:
 
 ```sh
-python3 scripts/homebrew-formula.py 0.5.0 /path/to/SHA256SUMS > bluevia.rb
-python3 scripts/homebrew-formula.py 0.5.0 /path/to/SHA256SUMS --cask > bluebud.rb
+python3 scripts/homebrew-formula.py 0.6.0 /path/to/SHA256SUMS > bluevia.rb
+python3 scripts/homebrew-formula.py 0.6.0 /path/to/SHA256SUMS --cask > bluebud.rb
 ```
 
 ## Continuous integration

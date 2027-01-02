@@ -7,7 +7,7 @@
 //! different devices and in order for the same one. Between commands and callbacks the
 //! thread sleeps.
 
-use crate::sync::{Answer, Inbox, Lanes, Reply, reply};
+use crate::sync::{Answer, Inbox, Lanes, Overflow, Reply, reply};
 use bluevia_core::classic::{ClassicAdapter, ClassicDevice, HeadsetLevels};
 use bluevia_core::link::ByteLink;
 use bluevia_core::{Error, ErrorKind, Operation, Result, Uuid};
@@ -935,7 +935,14 @@ impl ByteLink for RfcommLink {
     }
 
     fn receive(&mut self) -> Operation<'_, Option<Vec<u8>>> {
-        Box::pin(async move { Ok(self.inbox.next().await) })
+        Box::pin(async move {
+            self.inbox.next().await.map_err(|Overflow| {
+                Error::new(
+                    ErrorKind::Backend,
+                    "the device sent more data than bluevia can read",
+                )
+            })
+        })
     }
 
     fn close(&mut self) -> Operation<'_, ()> {

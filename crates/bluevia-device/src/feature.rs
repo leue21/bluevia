@@ -29,6 +29,38 @@ impl Feature {
     }
 }
 
+/// The bands of an adjustable equalizer.
+pub const BANDS: usize = 8;
+
+/// An equalizer setting to apply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EqualizerTarget {
+    /// A preset, by its place in [`EqualizerStatus::presets`].
+    Preset(u8),
+    /// The user's own gains, in tenths of a dB.
+    Curve([i16; BANDS]),
+}
+
+/// What an equalizer is set to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EqualizerStatus {
+    /// `None` for the user's own curve.
+    pub current: Option<u8>,
+    pub presets: &'static [&'static str],
+    /// The gains, when the device reports them and takes others.
+    pub curve: Option<EqualizerCurve>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EqualizerCurve {
+    /// The bands' centres in Hz.
+    pub frequencies: [u16; BANDS],
+    /// Tenths of a dB.
+    pub gains: [i16; BANDS],
+    /// The largest gain to set, up or down.
+    pub limit: i16,
+}
+
 /// Which protocol a result came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protocol {

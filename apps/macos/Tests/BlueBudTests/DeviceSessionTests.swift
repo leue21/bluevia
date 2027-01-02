@@ -1,4 +1,7 @@
 import BlueviaFFI
+import class SwiftUI.NSHostingView
+import struct SwiftUI.Color
+import struct SwiftUI.VStack
 import XCTest
 @testable import BlueBud
 
@@ -15,7 +18,25 @@ private final class FakeDevice: DeviceProtocol, @unchecked Sendable {
         if let failure { throw failure }
         return NoiseChange(previous: nil, current: Noise(mode: set ?? .off, description: ""), changed: set != nil)
     }
-    func equalizer(set: UInt8?) async throws -> Equalizer { Equalizer(current: set ?? 0, presets: ["A", "B"]) }
+    /// Set for headphones that take their own curve.
+    var curve: [Int16]?
+    private(set) var changes: [EqualizerChange] = []
+    private var preset: UInt8?
+    func equalizer(set: EqualizerChange?) async throws -> Equalizer {
+        if let set { changes.append(set) }
+        switch set {
+        case .preset(let index):
+            preset = index
+            if curve != nil { curve = Array(repeating: 10 * Int16(index), count: 8) }
+        case .curve(let gains):
+            try await Task.sleep(nanoseconds: 50_000_000)
+            (preset, curve) = (nil, gains)
+        case nil: break
+        }
+        return Equalizer(current: curve == nil ? preset ?? 0 : preset, presets: ["A", "B"],
+                         curve: curve.map { EqualizerCurve(frequencies: [100, 200, 400, 800, 1600, 3200, 6400, 12800],
+                                                           gains: $0, limit: 60) })
+    }
     func gestures() async throws -> [Gesture] { [] }
     func close() {}
     func nowMs() -> UInt64 { 0 }
@@ -44,6 +65,82 @@ final class DeviceSessionTests: XCTestCase {
                                               supported: true, rssi: nil, driver: "opo"),
                     automatic: false, replaces: nil, phase: phase, reason: reason,
                     batteryError: "no reply", noiseError: noiseError)
+    }
+
+    func testAPresetKeepsTheUsersOwnCurveOnTheMac() async throws {
+        let suite = "BlueBudTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let own: [Int16] = [-60, 60, 23, 40, 22, 60, -4, 16]
+        let device = FakeDevice()
+        device.curve = own
+        let session = session()
+        session.savedCurves = SavedCurves(defaults: defaults)
+        session.attach(device)
+        session.update(openState(80))
+        await session.loadSetting(.equalizer(nil))
+        await session.loadSetting(.equalizer(.preset(index: 1)))
+        XCTAssertEqual(session.equalizer?.current, 1)
+        let curve = try XCTUnwrap(session.equalizer?.curve)
+        XCTAssertNotEqual(curve.gains, own)
+        let saved = SavedCurves(defaults: defaults)
+        XCTAssertEqual(saved.curve(for: session.entry, like: curve), own)
+        // One for other bands, or out of range, is not used.
+        saved.save([0], for: session.entry)
+        XCTAssertNil(saved.curve(for: session.entry, like: curve))
+        saved.save([61, 0, 0, 0, 0, 0, 0, 0], for: session.entry)
+        XCTAssertNil(saved.curve(for: session.entry, like: curve))
+    }
+
+    func testOnlyTheLastOfSeveralQuickCurvesFollows() async throws {
+        let device = FakeDevice()
+        device.curve = Array(repeating: 0, count: 8)
+        let session = session()
+        session.attach(device)
+        session.update(openState(80))
+        func flat(_ gain: Int16) -> [Int16] { Array(repeating: gain, count: 8) }
+        let first = Task { await session.setCurve(flat(10)) }
+        while session.pendingCurve == nil { await Task.yield() }
+        await session.setCurve(flat(20))
+        await session.setCurve(flat(30))
+        XCTAssertEqual(session.pendingCurve, flat(30), "shown at once")
+        await first.value
+        XCTAssertEqual(device.changes, [.curve(gains: flat(10)), .curve(gains: flat(30))])
+        XCTAssertEqual(session.equalizer?.curve?.gains, flat(30))
+        XCTAssertNil(session.pendingCurve)
+    }
+
+    func testBandSlidersMoveInHalfDecibels() {
+        XCTAssertEqual(BandSlider.gain(at: 42, limit: 60), 0)
+        XCTAssertEqual(BandSlider.gain(at: -50, limit: 60), 60)
+        XCTAssertEqual(BandSlider.gain(at: 500, limit: 60), -60)
+        XCTAssertEqual(BandSlider.gain(at: 30, limit: 60) % BandSlider.step, 0)
+        XCTAssertEqual([100, 1600, 12800].map(BandSlider.label(hertz:)).count, 3)
+        XCTAssertEqual(BandSlider.label(hertz: 800), "800")
+    }
+
+    /// Set BLUEBUD_SNAPSHOT to a file path to look at the equalizer.
+    func testTheEqualizerRenders() async throws {
+        let device = FakeDevice()
+        device.curve = [40, 30, 10, 0, -15, 20, 35, -60]
+        let session = session()
+        session.attach(device)
+        session.update(openState(80))
+        await session.loadSetting(.equalizer(nil))
+        let equalizer = try XCTUnwrap(session.equalizer), curve = try XCTUnwrap(equalizer.curve)
+        let view = VStack(alignment: .leading, spacing: 6) {
+            CurveEqualizer(session: session, equalizer: equalizer, curve: curve, adjusting: true)
+        }
+        let host = NSHostingView(rootView: view.font(.caption).padding(12).frame(width: 324)
+            .background(Color(nsColor: .windowBackgroundColor)))
+        host.appearance = NSAppearance(named: .darkAqua)
+        host.frame = NSRect(origin: .zero, size: host.fittingSize)
+        XCTAssertGreaterThan(host.frame.height, 100, "the bands are shown")
+        guard let path = ProcessInfo.processInfo.environment["BLUEBUD_SNAPSHOT"] else { return }
+        host.layoutSubtreeIfNeeded()
+        let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: image)
+        try image.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
     }
 
     func testRepeatedReadingsDoNotPublish() {
@@ -89,7 +186,7 @@ final class DeviceSessionTests: XCTestCase {
         XCTAssertEqual(second.notice, "Battery: no reply")
         first.update(openState(80))
         second.update(openState(40))
-        await first.loadSetting(.equalizer(1))
+        await first.loadSetting(.equalizer(.preset(index: 1)))
         XCTAssertEqual(first.equalizer?.current, 1)
         XCTAssertNil(second.equalizer)
         XCTAssertNil(first.notice)

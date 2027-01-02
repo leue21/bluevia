@@ -2,9 +2,7 @@
 
 use super::soundcore;
 use crate::Context;
-use crate::feature::{
-    BatteryComponent, BatteryStatus, Feature, NoiseMode, NoiseStatus, Protocol, Report,
-};
+use crate::feature::{BatteryComponent, BatteryStatus, Feature, Protocol, Report};
 use crate::runner::{Answer, Job, Query};
 use crate::state::{Connection, Shared};
 use crate::time::bounded;
@@ -135,6 +133,10 @@ pub(crate) async fn serve(
         if let Some(feature) = soundcore {
             state.driver = Some(soundcore::DRIVER);
             state.capabilities.features.push(feature);
+            // Models that take changes also take equalizer settings.
+            if feature == Feature::Noise {
+                state.capabilities.features.push(Feature::Equalizer);
+            }
         }
         state.connection = Connection::Open;
     });
@@ -157,7 +159,7 @@ pub(crate) async fn serve(
 }
 
 /// Answers jobs until the stream ends or the headset disconnects. The Soundcore channel
-/// opens with the first noise request and stays open, so later requests are quick and
+/// opens with the first noise or equalizer request and stays open, so later requests are quick and
 /// changes made on the headphones are noticed. Losing it does not end the device: the mode
 /// is unknown until the channel is open again.
 async fn serve_jobs(
@@ -166,7 +168,7 @@ async fn serve_jobs(
     cx: &Context<'_>,
     jobs: &mut mpsc::UnboundedReceiver<Job>,
     shared: &Shared,
-    controls_noise: bool,
+    has_channel: bool,
     channel: &mut Option<soundcore::Channel>,
 ) -> Result<()> {
     let mut refresh_at = cx.timer.now() + REFRESH;
@@ -193,13 +195,13 @@ async fn serve_jobs(
         };
         match event {
             Event::Job(job) => match job.query {
-                Query::Noise(requested) if controls_noise => {
-                    let result = noise(adapter, address, requested, cx, channel).await;
+                Query::Noise(_) | Query::Equalizer(_) if has_channel => {
+                    let result = ask(adapter, address, job.query, cx, channel).await;
                     // A refused request says nothing about the channel.
-                    if !matches!(&result, Err(e) if e.kind == ErrorKind::Unsupported) {
+                    if !matches!(&result, Err(error) if refused(error)) {
                         follow(channel, &mut reopening, shared, cx);
                     }
-                    (job.respond)(result.map(Answer::Noise));
+                    (job.respond)(result);
                 }
                 Query::Battery => {
                     let result = headset_battery(adapter, address, cx).await;
@@ -212,7 +214,9 @@ async fn serve_jobs(
                 _ => (job.respond)(Err(unsupported())),
             },
             Event::ModeChanged(Ok(())) => {
-                if let Ok(status) = noise(adapter, address, None, cx, channel).await {
+                if let Ok(Answer::Noise(status)) =
+                    ask(adapter, address, Query::Noise(None), cx, channel).await
+                {
                     shared.update(|state| {
                         state.apply_report(Report::Noise(status.mode), cx.timer.now())
                     });
@@ -224,11 +228,10 @@ async fn serve_jobs(
                 follow(channel, &mut reopening, shared, cx);
             }
             Event::Reopen => {
-                let result = noise(adapter, address, None, cx, channel).await;
+                let result = ask(adapter, address, Query::Noise(None), cx, channel).await;
                 follow(channel, &mut reopening, shared, cx);
-                if let Ok(status) = result {
-                    shared
-                        .update(|state| state.apply_answer(&Answer::Noise(status), cx.timer.now()));
+                if let Ok(answer) = result {
+                    shared.update(|state| state.apply_answer(&answer, cx.timer.now()));
                 }
             }
             Event::Refresh => {
@@ -270,23 +273,28 @@ fn follow(
     }
 }
 
-/// Runs a noise request on the open channel, or on a new one. After any failure the channel
-/// is given up, so a late reply cannot answer a later request.
-async fn noise(
+/// The request itself was wrong; nothing was sent and the channel is as before.
+fn refused(error: &Error) -> bool {
+    matches!(error.kind, ErrorKind::Unsupported | ErrorKind::InvalidInput)
+}
+
+/// Runs a noise or equalizer query on the open channel, or on a new one. After any failure
+/// the channel is given up, so a late reply cannot answer a later request.
+async fn ask(
     adapter: &dyn ClassicAdapter,
     address: &str,
-    requested: Option<NoiseMode>,
+    query: Query,
     cx: &Context<'_>,
     channel: &mut Option<soundcore::Channel>,
-) -> Result<NoiseStatus> {
+) -> Result<Answer> {
     let reused = channel.is_some();
-    let result = request(adapter, address, requested, cx, channel).await;
+    let result = request(adapter, address, query, cx, channel).await;
     match result {
         // The held channel was already dead. Repeating a request is harmless: it reads the
-        // mode before changing it.
+        // state before changing it.
         Err(error) if reused && error.kind == ErrorKind::Disconnected => {
             discard(channel, cx).await;
-            request(adapter, address, requested, cx, channel).await
+            request(adapter, address, query, cx, channel).await
         }
         other => other,
     }
@@ -295,16 +303,21 @@ async fn noise(
 async fn request(
     adapter: &dyn ClassicAdapter,
     address: &str,
-    requested: Option<NoiseMode>,
+    query: Query,
     cx: &Context<'_>,
     channel: &mut Option<soundcore::Channel>,
-) -> Result<NoiseStatus> {
+) -> Result<Answer> {
     if channel.is_none() {
-        *channel = Some(soundcore::open(adapter, address, requested, cx).await?);
+        let writes = matches!(query, Query::Noise(Some(_)) | Query::Equalizer(Some(_)));
+        *channel = Some(soundcore::open(adapter, address, writes, cx).await?);
     }
     let open = channel.as_mut().expect("opened above");
-    let result = open.noise(requested, cx).await;
-    if matches!(&result, Err(e) if e.kind != ErrorKind::Unsupported) {
+    let result = match query {
+        Query::Noise(requested) => open.noise(requested, cx).await.map(Answer::Noise),
+        Query::Equalizer(target) => open.equalizer(target, cx).await.map(Answer::Equalizer),
+        Query::Battery | Query::Gestures => return Err(unsupported()),
+    };
+    if matches!(&result, Err(error) if !refused(error)) {
         discard(channel, cx).await;
     }
     result

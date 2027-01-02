@@ -29,6 +29,8 @@ export SIGN_IDENTITY
 # Rust diagnostics can retain source paths even in stripped binaries.
 RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/build --remap-path-prefix=$PWD=/bluevia"
 export RUSTFLAGS
+# Smaller binaries; too slow for everyday release builds.
+export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 BLUEBUD_APP_PATH=build/distribution/BlueBud.app apps/macos/build.sh
 APP=apps/macos/build/distribution/BlueBud.app
 if [ "$(lipo -archs "$APP/Contents/MacOS/BlueBud")" != "arm64" ]; then
@@ -40,8 +42,12 @@ strip -S "$APP/Contents/MacOS/BlueBud"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 cargo about generate --fail about.hbs -o "$APP/Contents/Resources/THIRD_PARTY_LICENSES.txt"
 # Adding resources changes the bundle signature; sign the final contents.
-codesign --force --sign "$SIGN_IDENTITY" "$APP"
+codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
+codesign -dv "$APP" 2>&1 | grep -q 'flags=.*runtime' || {
+    echo "BlueBud must be signed with the hardened runtime" >&2
+    exit 1
+}
 
 NAME="BlueBud-$VERSION-aarch64-apple-darwin.zip"
 rm -f "$OUT/$NAME"

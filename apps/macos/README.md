@@ -51,6 +51,21 @@ The ring uses the lowest known earphone battery level, excluding the case;
 unknown battery is shown as a dash. It uses existing discovery/state updates and
 does not send extra device commands or require Notification Center permission.
 
+### Keyboard shortcut and Apple's Shortcuts
+
+Choose **Set Noise Mode Shortcut…** in the ellipsis menu and press a combination
+with Control, Option or Command, or a function key. It works in any app, needs no
+Accessibility permission and goes from cancellation to transparency to off.
+
+Shortcuts offers three BlueBud actions: **Set Noise Mode**, **Get Headphone
+Battery** (percent, the lower earbud) and **Connect Headphones** (paired Classic
+devices). macOS starts BlueBud for them when needed.
+
+Without a chosen device, both act on connected headphones in this order: playing
+the Mac’s audio, opened or expanded last, open, any other. Changing the noise mode
+prefers a device that is open and supports it. A device that is not open yet is
+opened without being remembered. A change counts once the device confirms it.
+
 Install on Apple Silicon macOS 14+ with BlueBud v0.3.0 or later:
 
 ```sh
@@ -73,13 +88,15 @@ open build/BlueBud.app --args --mock     # three demo devices, no Bluetooth
 
 BlueBud is the app's name; the CLI and the libraries stay `bluevia`.
 
-Needs macOS 14 and the Swift toolchain (Xcode or the Command Line Tools). The build is
+Needs macOS 14 and the Swift toolchain. Xcode is needed for the actions in Shortcuts:
+`build.sh` extracts their metadata with its tool, and skips them with only the Command Line Tools. The build is
 SwiftPM plus a bundle step, no Xcode project: `build.sh` runs `cargo build --release -p
 bluevia-ffi`, generates the Swift bindings into `Sources/BlueviaFFI` and
 `Sources/bluevia_ffiFFI` (not committed), builds the app with `swift build` and assembles
 the bundle with `Resources/Info.plist` (menu-bar only, Bluetooth usage text). It signs
 with an installed Apple Development certificate, so the Bluetooth permission survives
-rebuilds, and ad hoc otherwise (`SIGN_IDENTITY` overrides). It is not notarized.
+rebuilds, and ad hoc otherwise (`SIGN_IDENTITY` overrides), always with the hardened
+runtime. It is not notarized.
 
 Classic devices show as connected as soon as macOS reports them, BLE devices within
 about 5 s (an OS query, no scan). If an automatic opening fails, it is tried twice more;
@@ -150,6 +167,16 @@ Custom curves and BassWave are outside this first implementation.
 
 **Touch Controls** reads the earbud assignments, including the side and call
 context. The list is read-only. Some gesture codes have provisional labels.
+
+## Soundcore equalizer
+
+On a connected Life Q30, choose a preset under **Equalizer**, or open the bands with the
+slider button and drag them. Double-click a band for 0 dB. BlueBud writes the setting
+to the headphones, not to the Mac’s sound.
+
+The headphones hold one curve, so a preset replaces your own, also one made in the
+Soundcore app. BlueBud keeps a copy of your own curve on the Mac once it has read it.
+Choose **Custom** to bring it back.
 
 ## Soundcore noise control
 

@@ -22,7 +22,7 @@ private final class StateRelay: StateListener, @unchecked Sendable {
 @MainActor
 final class DeviceSession: ObservableObject {
     enum Setting: Equatable {
-        case equalizer(UInt8?)
+        case equalizer(EqualizerChange?)
         case gestures
     }
 
@@ -36,6 +36,8 @@ final class DeviceSession: ObservableObject {
     /// The mode just chosen, shown until the device confirms it or the change fails.
     @Published private(set) var pendingNoise: NoiseMode?
     @Published private(set) var equalizer: Equalizer?
+    /// The curve last chosen, until the device confirms it or the change fails.
+    @Published private(set) var pendingCurve: [Int16]?
     @Published private(set) var gestures: [Gesture]?
     @Published private(set) var loadingSetting: Setting?
     @Published private(set) var equalizerError: String?
@@ -43,6 +45,7 @@ final class DeviceSession: ObservableObject {
     @Published private var message: String?
     /// Called after every change of `state`.
     var onChange: ((DeviceSession) -> Void)?
+    var savedCurves: SavedCurves?
 
     private var device: DeviceProtocol?
     private var closed = false
@@ -74,7 +77,7 @@ final class DeviceSession: ObservableObject {
     var batteryParts: [BatteryPart] { state?.battery?.value.parts ?? [] }
 
     var pendingPreset: UInt8? {
-        if case .equalizer(let target) = loadingSetting { return target }
+        if case .equalizer(.preset(let index)) = loadingSetting { return index }
         return nil
     }
 
@@ -130,9 +133,14 @@ final class DeviceSession: ObservableObject {
 
     // MARK: Requests
 
-    /// Sets the noise mode. Succeeds only when the device reports the new mode.
+    /// Sets the noise mode; a failure shows in `notice`.
     func setNoise(_ mode: NoiseMode) async {
-        guard let device, !settingNoise else { return }
+        try? await changeNoise(mode)
+    }
+
+    /// Sets the noise mode. Succeeds only when the device reports the new mode.
+    func changeNoise(_ mode: NoiseMode) async throws {
+        guard let device, !settingNoise else { throw DeviceActionError.busy }
         settingNoise = true
         pendingNoise = mode
         defer {
@@ -142,8 +150,12 @@ final class DeviceSession: ObservableObject {
         do {
             _ = try await device.noise(set: mode)
             message = nil
+            // The listener reports it a moment later; the next change builds on it now.
+            update(device.state())
         } catch {
-            message = Self.describe(error)
+            let reason = Self.describe(error)
+            message = reason
+            throw DeviceActionError.failed(reason)
         }
     }
 
@@ -159,6 +171,9 @@ final class DeviceSession: ObservableObject {
                 let result = try await device.equalizer(set: target)
                 guard !closed, offersEqualizer else { return }
                 equalizer = result
+                if result.current == nil, let curve = result.curve {
+                    savedCurves?.save(curve.gains, for: entry)
+                }
             case .gestures:
                 guard offersGestures else { return }
                 gestureError = nil
@@ -171,7 +186,7 @@ final class DeviceSession: ObservableObject {
             switch setting {
             case .equalizer:
                 equalizer = nil
-                equalizerError = "Couldn’t confirm the EQ preset. " + Self.describe(error)
+                equalizerError = "Couldn’t confirm the equalizer. " + Self.describe(error)
             case .gestures:
                 gestures = nil
                 gestureError = "Couldn’t read touch controls. " + Self.describe(error)
@@ -179,10 +194,28 @@ final class DeviceSession: ObservableObject {
         }
     }
 
+    /// Sets the user's own equalizer curve. Curves chosen while one is being set replace each
+    /// other; only the last one follows.
+    func setCurve(_ gains: [Int16]) async {
+        let running = pendingCurve != nil
+        pendingCurve = gains
+        guard !running else { return }
+        defer { pendingCurve = nil }
+        while let next = pendingCurve, offersEqualizer {
+            guard loadingSetting == nil else {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                continue
+            }
+            await loadSetting(.equalizer(.curve(gains: next)))
+            if equalizerError != nil || pendingCurve == next { return }
+        }
+    }
+
     static func describe(_ error: Error) -> String {
         if case let BlueviaError.Failed(_, message) = error {
             return message
         }
+        if let error = error as? DeviceActionError { return error.localizedDescription }
         return String(describing: error)
     }
 }

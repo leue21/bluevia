@@ -123,7 +123,7 @@ impl DeviceState {
                 });
             }
             // Presets are read on demand and have no live notification stream.
-            Answer::Equalizer { .. } => {}
+            Answer::Equalizer(_) => {}
             Answer::Gestures(table) => {
                 self.gestures = Some(Observed {
                     value: table.clone(),

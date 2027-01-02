@@ -7,8 +7,15 @@ struct DeviceGroup: Identifiable, Equatable {
     var name: String? { info.name }
     var entries: [DeviceEntry] { info.entries }
     var connected: Bool { info.connected }
+    var label: String { name ?? "Headphones" }
     var connectedAddress: String? {
-        entries.first { $0.transport == .classic && $0.connected }?.id
+        address { $0.connected }
+    }
+    /// Also while the paired device is away.
+    var classicAddress: String? { address { _ in true } }
+
+    private func address(where condition: (DeviceEntry) -> Bool) -> String? {
+        entries.first { $0.transport == .classic && condition($0) }?.id
             .lowercased().replacingOccurrences(of: ":", with: "-")
     }
 

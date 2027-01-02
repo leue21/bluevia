@@ -214,7 +214,7 @@ final class AppModelTests: XCTestCase {
         try await wait("set") { earbuds.state?.noise?.value.mode == .transparency }
         simulator.press()
         try await wait("press") { earbuds.state?.noise?.value.mode == .off }
-        await earbuds.loadSetting(.equalizer(2))
+        await earbuds.loadSetting(.equalizer(.preset(index: 2)))
         XCTAssertEqual(earbuds.equalizer?.current, 2)
         await earbuds.loadSetting(.gestures)
         XCTAssertEqual(earbuds.gestures?.count, 4)

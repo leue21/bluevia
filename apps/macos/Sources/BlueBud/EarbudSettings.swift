@@ -48,20 +48,22 @@ struct EarbudSettings: View {
                     Spacer()
                     refresh(.equalizer(nil), label: "Refresh equalizer")
                 }
-                if let eq = session.equalizer {
+                if let eq = session.equalizer, let curve = eq.curve {
+                    CurveEqualizer(session: session, equalizer: eq, curve: curve)
+                } else if let eq = session.equalizer {
                     ModeSelector(
                         label: "Equalizer",
                         choices: eq.presets.enumerated().map { (UInt8($0.offset), $0.element) },
                         selection: session.pendingPreset ?? eq.current
                     ) { target in
-                        Task { await session.loadSetting(.equalizer(target)) }
+                        Task { await session.loadSetting(.equalizer(.preset(index: target))) }
                     }
                     .disabled(session.loadingSetting != nil)
                 } else if session.equalizerError == nil {
-                    Text("Reading presets…").foregroundStyle(.secondary)
+                    Text("Reading the equalizer…").foregroundStyle(.secondary)
                 }
                 if let error = session.equalizerError {
-                    Text("Preset unavailable. Refresh to retry.").help(error)
+                    Text("Equalizer unavailable. Refresh to retry.").help(error)
                 }
             }
             .font(.caption)
@@ -100,7 +102,8 @@ struct EarbudSettings: View {
 
     @ViewBuilder
     private func refresh(_ setting: DeviceSession.Setting, label: String) -> some View {
-        if session.loadingSetting == setting || (setting == .equalizer(nil) && session.pendingPreset != nil) {
+        let changingEqualizer = session.pendingPreset != nil || session.pendingCurve != nil
+        if session.loadingSetting == setting || (setting == .equalizer(nil) && changingEqualizer) {
             ProgressView().controlSize(.mini).frame(width: 18, height: 16)
         } else {
             Button {

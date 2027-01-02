@@ -12,6 +12,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The most bytes kept for a slow reader. Settings traffic stays far below; a device that
+/// sends without end must not fill the memory.
+const INBOX_LIMIT: usize = 256 * 1024;
+
+/// More arrived than [`INBOX_LIMIT`]; the stream has a gap and cannot be read on.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Overflow;
+
 /// Received byte chunks, in order, until the channel closes.
 #[derive(Debug, Default)]
 pub struct Inbox {
@@ -21,6 +29,9 @@ pub struct Inbox {
 #[derive(Debug, Default)]
 struct InboxState {
     chunks: VecDeque<Vec<u8>>,
+    /// Bytes in `chunks`.
+    size: usize,
+    overflowed: bool,
     closed: bool,
     waker: Option<Waker>,
 }
@@ -28,10 +39,16 @@ struct InboxState {
 impl Inbox {
     pub fn push(&self, chunk: Vec<u8>) {
         let mut state = lock(&self.state);
-        if state.closed {
+        if state.closed || state.overflowed {
             return;
         }
-        state.chunks.push_back(chunk);
+        if chunk.len() > INBOX_LIMIT - state.size {
+            state.overflowed = true;
+            state.chunks = VecDeque::new();
+        } else {
+            state.size += chunk.len();
+            state.chunks.push_back(chunk);
+        }
         if let Some(waker) = state.waker.take() {
             waker.wake();
         }
@@ -47,14 +64,18 @@ impl Inbox {
     }
 
     /// The next chunk, or `None` once closed and drained. Cancel-safe.
-    pub async fn next(&self) -> Option<Vec<u8>> {
+    pub async fn next(&self) -> Result<Option<Vec<u8>>, Overflow> {
         poll_fn(|cx| {
             let mut state = lock(&self.state);
+            if state.overflowed {
+                return Poll::Ready(Err(Overflow));
+            }
             if let Some(chunk) = state.chunks.pop_front() {
-                return Poll::Ready(Some(chunk));
+                state.size -= chunk.len();
+                return Poll::Ready(Ok(Some(chunk)));
             }
             if state.closed {
-                return Poll::Ready(None);
+                return Poll::Ready(Ok(None));
             }
             state.waker = Some(cx.waker().clone());
             Poll::Pending
@@ -185,9 +206,26 @@ mod tests {
         inbox.push(vec![2]);
         inbox.close();
         inbox.push(vec![3]); // ignored after close
-        assert_eq!(poll_once(inbox.next()), Poll::Ready(Some(vec![1])));
-        assert_eq!(poll_once(inbox.next()), Poll::Ready(Some(vec![2])));
-        assert_eq!(poll_once(inbox.next()), Poll::Ready(None));
+        assert_eq!(poll_once(inbox.next()), Poll::Ready(Ok(Some(vec![1]))));
+        assert_eq!(poll_once(inbox.next()), Poll::Ready(Ok(Some(vec![2]))));
+        assert_eq!(poll_once(inbox.next()), Poll::Ready(Ok(None)));
+    }
+
+    #[test]
+    fn inbox_stops_at_its_limit_and_frees_what_it_held() {
+        let inbox = Inbox::default();
+        // Bytes that were read no longer count.
+        for _ in 0..3 {
+            inbox.push(vec![0; INBOX_LIMIT]);
+            assert!(matches!(poll_once(inbox.next()), Poll::Ready(Ok(Some(_)))));
+        }
+        inbox.push(vec![0; INBOX_LIMIT]);
+        inbox.push(vec![0]);
+        assert_eq!(lock(&inbox.state).chunks.capacity(), 0);
+        inbox.push(vec![0]);
+        assert_eq!(poll_once(inbox.next()), Poll::Ready(Err(Overflow)));
+        inbox.close();
+        assert_eq!(poll_once(inbox.next()), Poll::Ready(Err(Overflow)));
     }
 
     #[test]

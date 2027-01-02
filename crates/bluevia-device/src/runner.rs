@@ -6,7 +6,10 @@
 //! another, reading all the time so that messages the device sends between requests are
 //! acknowledged and reported at once. [`run`] is `serve` for a single query.
 
-use crate::feature::{BatteryStatus, Capabilities, GestureTable, NoiseMode, NoiseStatus, Report};
+use crate::feature::{
+    BatteryStatus, Capabilities, EqualizerStatus, EqualizerTarget, GestureTable, NoiseMode,
+    NoiseStatus, Report,
+};
 use crate::time::{Timer, format_duration};
 use bluevia_core::link::ByteLink;
 use bluevia_core::*;
@@ -21,7 +24,8 @@ pub enum Query {
     Battery,
     /// Read the noise mode, or set this one and confirm it.
     Noise(Option<NoiseMode>),
-    Equalizer(Option<u8>),
+    /// Read the equalizer, or set it and confirm it.
+    Equalizer(Option<EqualizerTarget>),
     Gestures,
 }
 
@@ -29,10 +33,7 @@ pub enum Query {
 pub enum Answer {
     Battery(BatteryStatus),
     Noise(NoiseStatus),
-    Equalizer {
-        current: u8,
-        presets: &'static [&'static str],
-    },
+    Equalizer(EqualizerStatus),
     Gestures(GestureTable),
 }
 

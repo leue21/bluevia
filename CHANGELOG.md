@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.6.0
+
+### Equalizer for the Soundcore Life Q30
+
+- Choose from 22 presets or set your own curve with eight bands in BlueBud.
+  Changes count once the headphones report them. Checked on a Life Q30.
+- Keep your own curve on the Mac when you try a preset, which replaces it on the
+  headphones. **Custom** brings it back.
+
+### Shortcuts
+
+- Switch noise modes from any app with a keyboard shortcut. Choose it with
+  **Set Noise Mode Shortcut…** in the BlueBud options menu.
+- Add **Set Noise Mode**, **Get Headphone Battery** and **Connect Headphones** to
+  Apple's Shortcuts. These actions are not yet confirmed on hardware.
+
+### Security and size
+
+- Sign BlueBud with the hardened runtime, which keeps other software from loading
+  code into it and using its Bluetooth permission.
+- End the connection when a Classic device on macOS sends more data than can be
+  read, instead of keeping it all in memory.
+- Update serde_json, whose advisories include a crash when `bluevia` replays a
+  manipulated recording. CI now checks dependencies for known vulnerabilities.
+- Make the CLI about a third and BlueBud about a fifth smaller.
+
+### Verified on hardware
+
+- Noise control over the connection BlueBud keeps open to the Life Q30, added in
+  0.5.0, including changes made with the button on the headphones.
+
 ## 0.5.0
 
 ### Several devices at once

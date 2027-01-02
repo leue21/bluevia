@@ -8,7 +8,7 @@
 
 use bluevia_core::classic::ClassicAdapter;
 use bluevia_core::{Adapter, Device as BleDevice, DeviceId};
-use bluevia_device::feature::{self, Feature};
+use bluevia_device::feature::{self, EqualizerTarget, Feature};
 use bluevia_device::identity::Endpoint;
 use bluevia_device::state::Connection;
 use bluevia_device::time::{Timer, TokioTimer};
@@ -261,8 +261,32 @@ pub struct NoiseChange {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct Equalizer {
-    pub current: u8,
+    /// The place of the active preset in `presets`, or nothing for the user's own curve.
+    pub current: Option<u8>,
     pub presets: Vec<String>,
+    /// Only for devices that take the user's own curve.
+    pub curve: Option<EqualizerCurve>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EqualizerCurve {
+    /// The bands' centres in Hz.
+    pub frequencies: Vec<u16>,
+    /// Tenths of a dB, one for each band.
+    pub gains: Vec<i16>,
+    /// The largest gain to set, up or down.
+    pub limit: i16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum EqualizerChange {
+    Preset {
+        index: u8,
+    },
+    /// Tenths of a dB, one for each band.
+    Curve {
+        gains: Vec<i16>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -842,12 +866,31 @@ impl Device {
         })
     }
 
-    pub async fn equalizer(&self, set: Option<u8>) -> Result<Equalizer> {
+    /// Reads the equalizer, or changes it and confirms the change.
+    pub async fn equalizer(&self, set: Option<EqualizerChange>) -> Result<Equalizer> {
         let _counted = self.count();
-        let (current, presets) = self.handle.equalizer(set).await?;
+        let target = match set {
+            None => None,
+            Some(EqualizerChange::Preset { index }) => Some(EqualizerTarget::Preset(index)),
+            Some(EqualizerChange::Curve { gains }) => {
+                let bands = gains.try_into().map_err(|_| {
+                    bluevia_core::Error::new(
+                        bluevia_core::ErrorKind::InvalidInput,
+                        "the equalizer has eight bands",
+                    )
+                })?;
+                Some(EqualizerTarget::Curve(bands))
+            }
+        };
+        let status = self.handle.equalizer(target).await?;
         Ok(Equalizer {
-            current,
-            presets: presets.iter().map(|s| s.to_string()).collect(),
+            current: status.current,
+            presets: status.presets.iter().map(|s| s.to_string()).collect(),
+            curve: status.curve.map(|curve| EqualizerCurve {
+                frequencies: curve.frequencies.to_vec(),
+                gains: curve.gains.to_vec(),
+                limit: curve.limit,
+            }),
         })
     }
 

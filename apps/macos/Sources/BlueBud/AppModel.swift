@@ -43,11 +43,12 @@ final class AppModel: ObservableObject {
 
     let isMock: Bool
     let audio: AudioModel
+    let noiseShortcut: NoiseShortcut
     private let bluevia: BlueviaProtocol?
     private let manager: DeviceManagerProtocol?
     private let defaults: UserDefaults
     /// The session opened or expanded last by hand.
-    private weak var focused: DeviceSession?
+    private(set) weak var focused: DeviceSession?
     private var poller: Task<Void, Never>?
     private var polling: Task<Void, Never>?
     private var requestedPoll: Task<Void, Never>?
@@ -83,6 +84,7 @@ final class AppModel: ObservableObject {
         self.isMock = isMock
         self.defaults = defaults
         audio = AudioModel(defaults: defaults)
+        noiseShortcut = NoiseShortcut(defaults: defaults)
         let preferences = DevicePreferences(defaults: defaults)
         self.preferences = preferences
         let relay = ChangeRelay()
@@ -99,6 +101,8 @@ final class AppModel: ObservableObject {
     }
 
     private func startPolling() {
+        noiseShortcut.action = { [weak self] in self?.switchNoiseByShortcut() }
+        noiseShortcut.activate()
         if !isMock {
             events = SystemEvents { [weak self] in self?.pollSoon() }
             events?.start()
@@ -208,6 +212,7 @@ final class AppModel: ObservableObject {
                 let unfolds = !info.automatic || !(previous + current).contains(where: \.expanded)
                 session = DeviceSession(info: info, expanded: replaced?.expanded ?? unfolds)
                 session.onChange = { [weak self] in self?.changed($0) }
+                session.savedCurves = SavedCurves(defaults: defaults)
                 if let replaced, replaced === focused { focused = session }
             }
             if !session.attached, let device = manager.device(session: info.id) {
@@ -242,14 +247,15 @@ final class AppModel: ObservableObject {
     // MARK: Open devices
 
     /// Opens `entry` beside the devices already open. Opening by hand remembers the device
-    /// for automatic opening; trying a failed one again (`remember: false`) does not.
-    func open(_ entry: DeviceEntry, remember: Bool = true) {
+    /// for automatic opening; trying a failed one again (`remember: false`) does not. Opening
+    /// for a shortcut (`byHand: false`) neither unfolds the device nor makes it the focused one.
+    func open(_ entry: DeviceEntry, remember: Bool = true, byHand: Bool = true) {
         guard let manager else { return }
         let id = manager.open(entry: entry, remember: remember)
         sync()
         guard let session = sessions.first(where: { $0.id == id }) else { return }
-        session.expanded = true
-        focused = session
+        session.expanded = byHand
+        if byHand { focused = session }
     }
 
     func toggle(_ session: DeviceSession) {
@@ -297,6 +303,22 @@ final class AppModel: ObservableObject {
 
     func toggleSharedAudio() {
         audio.toggleSharing(selectedAddress: focused.flatMap(group(of:))?.connectedAddress)
+    }
+
+    /// The confirmed change shows its own notification; a failure has to say why.
+    private func switchNoiseByShortcut() {
+        Task {
+            do {
+                try await switchNoise()
+            } catch DeviceActionError.busy {
+                // Pressed again before the device answered.
+            } catch {
+                notifications?.show(DeviceNotification(
+                    deviceID: "shortcut", name: "Noise mode not changed",
+                    subtitle: DeviceSession.describe(error), symbol: "exclamationmark.triangle",
+                    batteryPercent: nil, reason: .problem))
+            }
+        }
     }
 
     func reportCompatibility(_ group: DeviceGroup) {

@@ -1,8 +1,8 @@
 //! OnePlus/OPPO earbuds over the OPO protocol, on a GATT characteristic pair.
 
 use crate::feature::{
-    BatteryComponent, BatteryStatus, Feature, GestureTable, NoiseMode, NoiseStatus, Protocol,
-    Report, ReportedMode,
+    BatteryComponent, BatteryStatus, EqualizerStatus, EqualizerTarget, Feature, GestureTable,
+    NoiseMode, NoiseStatus, Protocol, Report, ReportedMode,
 };
 use crate::runner::{self, Answer, Machine, Query, Step};
 use crate::time::{bounded, format_duration};
@@ -290,7 +290,16 @@ impl Machine for OpoMachine {
             Query::Battery => Request::Battery,
             Query::Noise(None) => Request::ReadNoise,
             Query::Noise(Some(mode)) => Request::SetNoise(mode.to_opo()),
-            Query::Equalizer(target) => Request::Equalizer(target),
+            Query::Equalizer(None) => Request::Equalizer(None),
+            Query::Equalizer(Some(EqualizerTarget::Preset(preset))) => {
+                Request::Equalizer(Some(preset))
+            }
+            Query::Equalizer(Some(EqualizerTarget::Curve(_))) => {
+                return vec![Step::Done(Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "these earbuds take equalizer presets only",
+                )))];
+            }
             Query::Gestures => Request::Gestures,
         };
         self.query = Some(query);
@@ -364,7 +373,11 @@ fn answer(query: Option<Query>, response: Response, profile: opo::NoiseProfile) 
             mode: ReportedMode::from_opo_with_profile(current, profile),
             changed,
         }),
-        Response::Equalizer { current, presets } => Answer::Equalizer { current, presets },
+        Response::Equalizer { current, presets } => Answer::Equalizer(EqualizerStatus {
+            current: Some(current),
+            presets,
+            curve: None,
+        }),
         Response::Gestures { bindings, raw } => Answer::Gestures(GestureTable {
             bindings: bindings.into_iter().map(Into::into).collect(),
             raw,

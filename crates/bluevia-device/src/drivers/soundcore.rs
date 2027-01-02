@@ -1,10 +1,14 @@
 //! Noise control for Soundcore headphones with the Life Q30 state layout.
 //! The serial service is shared by unrelated devices. Never use it as an identity.
 mod models;
+mod presets;
 
 use crate::Context;
 use crate::classic::{self, Finished};
-use crate::feature::{Feature, NoiseMode, NoiseStatus, Protocol, ReportedMode};
+use crate::feature::{
+    BANDS, EqualizerCurve, EqualizerStatus, EqualizerTarget, Feature, NoiseMode, NoiseStatus,
+    Protocol, ReportedMode,
+};
 use crate::time::bounded;
 use bluevia_core::classic::ClassicAdapter;
 use bluevia_core::link::ByteLink;
@@ -14,8 +18,18 @@ pub(crate) const DRIVER: &str = "soundcore";
 pub(crate) use bluevia_core::classic::SERIAL_PORT as SPP;
 const REPLY: [u8; 5] = [9, 0xff, 0, 0, 1];
 const STATE: [u8; 2] = [1, 1];
-/// Sent by the headphones after a button press (from OpenSCQ30; not seen on hardware yet).
+/// Sent by the headphones after a button press (from OpenSCQ30).
 const MODE_UPDATE: [u8; 2] = [6, 1];
+
+const SET_EQUALIZER: [u8; 2] = [2, 0x81];
+/// The preset number of the user's own curve.
+const CUSTOM: u16 = 0xfefe;
+/// The byte for 0 dB; each step is a tenth of a dB.
+const FLAT: i16 = 120;
+/// The range the Soundcore app offers. The bytes could express about twice as much.
+const LIMIT: i16 = 60;
+/// How long the headphones take to apply a change before the state shows it.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(350);
 
 /// What a listed model can do, by its Bluetooth name.
 fn feature(name: Option<&str>) -> Option<Feature> {
@@ -121,7 +135,7 @@ impl Channel {
     }
 
     /// Waits until the headphones report a sound-mode change on their own. The report is
-    /// only a hint to read the state again: its layout is not verified on hardware.
+    /// only a hint to read the state again: its layout is not checked.
     pub(crate) async fn mode_changed(&mut self) -> Result<()> {
         while self.frame().await?.0 != MODE_UPDATE {}
         Ok(())
@@ -145,23 +159,125 @@ impl Channel {
         .await
     }
 
+    /// Reads the equalizer, or sets `target` and confirms it.
+    pub(crate) async fn equalizer(
+        &mut self,
+        target: Option<EqualizerTarget>,
+        cx: &Context<'_>,
+    ) -> Result<EqualizerStatus> {
+        // The layout is verified for the models that take changes only.
+        if !self.writable {
+            return Err(read_only());
+        }
+        let target = target.map(Setting::for_target).transpose()?;
+        bounded(
+            cx.timer,
+            cx.limit,
+            "Soundcore equalizer",
+            equalize(self, target, cx.timer),
+        )
+        .await
+    }
+
     pub(crate) async fn close(mut self, cx: &Context<'_>) -> Result<()> {
         classic::close(self.link.as_mut(), cx).await
     }
 }
 
-async fn read(channel: &mut Channel) -> Result<(NoiseStatus, [u8; 4])> {
-    let mut request = [8, 0xee, 0, 0, 0, STATE[0], STATE[1], 10, 0, 0];
-    request[9] = checksum(&request[..9]);
-    channel.link.send(&request).await?;
+/// An equalizer setting as the headphones hold it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Setting {
+    number: u16,
+    gains: [i16; BANDS],
+}
+
+impl Setting {
+    fn for_target(target: EqualizerTarget) -> Result<Self> {
+        let refuse = |what| Err(Error::new(ErrorKind::InvalidInput, what));
+        match target {
+            EqualizerTarget::Preset(index) => match presets::GAINS.get(usize::from(index)) {
+                Some(gains) => Ok(Self {
+                    number: index.into(),
+                    gains: *gains,
+                }),
+                None => refuse("no such equalizer preset"),
+            },
+            EqualizerTarget::Curve(gains) => {
+                if gains.iter().any(|gain| !(-LIMIT..=LIMIT).contains(gain)) {
+                    return refuse("equalizer gains must be between -6 and +6 dB");
+                }
+                Ok(Self {
+                    number: CUSTOM,
+                    gains,
+                })
+            }
+        }
+    }
+
+    fn decode(bytes: [u8; 2 + BANDS]) -> Result<Self> {
+        let [low, high, bands @ ..] = bytes;
+        // FF stands for a missing curve.
+        if bands.contains(&0xff) {
+            return Err(invalid("the headphones report no equalizer curve"));
+        }
+        Ok(Self {
+            number: u16::from_le_bytes([low, high]),
+            gains: bands.map(|band| i16::from(band) - FLAT),
+        })
+    }
+
+    fn encode(self) -> [u8; 2 + BANDS] {
+        let mut bytes = [0; 2 + BANDS];
+        bytes[..2].copy_from_slice(&self.number.to_le_bytes());
+        for (byte, gain) in bytes[2..].iter_mut().zip(self.gains) {
+            *byte = u8::try_from(gain + FLAT).expect("gains are checked or were read as bytes");
+        }
+        bytes
+    }
+
+    fn status(self) -> EqualizerStatus {
+        EqualizerStatus {
+            current: u8::try_from(self.number)
+                .ok()
+                .filter(|number| usize::from(*number) < presets::NAMES.len()),
+            presets: &presets::NAMES,
+            curve: Some(EqualizerCurve {
+                frequencies: presets::FREQUENCIES,
+                gains: self.gains,
+                limit: LIMIT,
+            }),
+        }
+    }
+}
+
+/// The parts of a state reply that are used. Serial data and personal settings are left out.
+struct State {
+    noise: NoiseStatus,
+    /// The mode byte and the scene and sub-mode settings after it.
+    modes: [u8; 4],
+    equalizer: [u8; 2 + BANDS],
+}
+
+fn command(command: [u8; 2], body: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(body.len() + 10).expect("commands are short");
+    let mut frame = vec![8, 0xee, 0, 0, 0, command[0], command[1]];
+    frame.extend_from_slice(&length.to_le_bytes());
+    frame.extend_from_slice(body);
+    frame.push(checksum(&frame));
+    frame
+}
+
+async fn read(channel: &mut Channel) -> Result<State> {
+    channel.link.send(&command(STATE, &[])).await?;
     // Bound unsolicited traffic even if a peer never yields a matching reply.
     for _ in 0..128 {
         let (command, body) = channel.frame().await?;
-        if let Some(status) = decode(&command, &body)? {
-            return Ok((
-                status,
-                body[35..39].try_into().expect("validated state length"),
-            ));
+        if let Some(noise) = decode(&command, &body)? {
+            return Ok(State {
+                noise,
+                modes: body[35..39].try_into().expect("validated state length"),
+                equalizer: body[2..12].try_into().expect("validated state length"),
+            });
         }
     }
     Err(invalid("missing Soundcore state"))
@@ -172,7 +288,11 @@ async fn transact(
     requested: Option<NoiseMode>,
     timer: &dyn crate::time::Timer,
 ) -> Result<NoiseStatus> {
-    let (mut status, mut modes) = read(channel).await?;
+    let State {
+        noise: mut status,
+        mut modes,
+        ..
+    } = read(channel).await?;
     let Some(target) = requested else {
         return Ok(status);
     };
@@ -187,14 +307,9 @@ async fn transact(
             NoiseMode::Transparency => 1,
             NoiseMode::Off => 2,
         };
-        let mut frame = [8, 238, 0, 0, 0, 6, 129, 14, 0, 0, 0, 0, 0, 0];
-        frame[9..13].copy_from_slice(&modes);
-        frame[13] = checksum(&frame[..13]);
-        channel.link.send(&frame).await?;
-        timer
-            .sleep_until(timer.now() + std::time::Duration::from_millis(350))
-            .await;
-        (status, _) = read(channel).await?;
+        channel.link.send(&command([6, 0x81], &modes)).await?;
+        timer.sleep_until(timer.now() + SETTLE).await;
+        status = read(channel).await?.noise;
         if status.mode.mode != Some(target) {
             return Err(invalid("Q30 did not confirm the requested noise mode"));
         }
@@ -205,11 +320,33 @@ async fn transact(
     Ok(status)
 }
 
+async fn equalize(
+    channel: &mut Channel,
+    target: Option<Setting>,
+    timer: &dyn crate::time::Timer,
+) -> Result<EqualizerStatus> {
+    let mut current = Setting::decode(read(channel).await?.equalizer)?;
+    if let Some(target) = target
+        && target != current
+    {
+        let change = command(SET_EQUALIZER, &target.encode());
+        channel.link.send(&change).await?;
+        timer.sleep_until(timer.now() + SETTLE).await;
+        current = Setting::decode(read(channel).await?.equalizer)?;
+        if current != target {
+            return Err(invalid(
+                "the headphones did not confirm the equalizer setting",
+            ));
+        }
+    }
+    Ok(current.status())
+}
+
 /// Opens the serial channel, once macOS still holds the headphones.
 pub(crate) async fn open(
     adapter: &dyn ClassicAdapter,
     address: &str,
-    requested: Option<NoiseMode>,
+    writes: bool,
     cx: &Context<'_>,
 ) -> Result<Channel> {
     if !cx.allow_writes {
@@ -229,7 +366,7 @@ pub(crate) async fn open(
         ));
     };
     let writable = feature == Feature::Noise;
-    if requested.is_some() && !writable {
+    if writes && !writable {
         return Err(read_only());
     }
     bounded(
@@ -249,7 +386,7 @@ pub(crate) async fn noise(
     requested: Option<NoiseMode>,
     cx: &Context<'_>,
 ) -> Finished<NoiseStatus> {
-    let mut channel = match open(adapter, address, requested, cx).await {
+    let mut channel = match open(adapter, address, requested.is_some(), cx).await {
         Ok(channel) => channel,
         Err(error) => return classic::failed(error),
     };
@@ -259,7 +396,12 @@ pub(crate) async fn noise(
 }
 
 #[cfg(test)]
+#[path = "../../../../test-support/random.rs"]
+mod random;
+
+#[cfg(test)]
 mod tests {
+    use super::random::Random;
     use super::*;
     use bluevia_core::Operation;
     use std::collections::VecDeque;
@@ -311,7 +453,7 @@ mod tests {
                     )),
                     true,
                 );
-                let (status, _) = crate::testing::block_on(read(&mut channel)).unwrap();
+                let status = crate::testing::block_on(read(&mut channel)).unwrap().noise;
                 assert_eq!(status.mode.mode, expected);
                 assert_eq!(status.mode.raw, [byte]);
                 assert!(!status.changed);
@@ -395,6 +537,44 @@ mod tests {
     }
 
     #[test]
+    fn random_replies_never_panic_or_yield_an_unlisted_mode() {
+        let mut answered = 0;
+        for seed in 0..20_000 {
+            let mut random = Random::new(seed);
+            let mut bytes = Vec::new();
+            for _ in 0..1 + random.below(3) {
+                let mut body = random.bytes(80);
+                if random.below(2) == 0 {
+                    body.resize(60, 0);
+                }
+                let command = [[1, 1], MODE_UPDATE, [1, 3]][random.below(3)];
+                let frame = packet(command, &body);
+                bytes.extend(if random.below(3) == 0 {
+                    random.mutate(&frame)
+                } else {
+                    frame
+                });
+            }
+            let chunks = random.chunks(&bytes).into();
+            let mut channel = Channel::new(Box::new(TestLink(chunks)), true);
+            if let Ok(State {
+                noise: status,
+                modes,
+                equalizer,
+            }) = crate::testing::block_on(read(&mut channel))
+            {
+                if let Ok(setting) = Setting::decode(equalizer) {
+                    assert_eq!(setting.encode(), equalizer, "seed {seed}");
+                }
+                assert_eq!(status.mode.raw, modes[..1], "seed {seed}");
+                assert_eq!(status.mode.mode.is_some(), modes[0] < 3, "seed {seed}");
+                answered += 1;
+            }
+        }
+        assert!(answered > 2_000, "only {answered} states were read");
+    }
+
+    #[test]
     fn serial_port_and_name_are_insufficient_without_audio() {
         use crate::classic::named_driver;
         let audio = super::super::headset::services()[0];
@@ -416,6 +596,9 @@ mod tests {
     struct Headphones {
         name: &'static str,
         mode: u8,
+        equalizer: [u8; 10],
+        /// Takes equalizer changes without applying them.
+        stubborn: bool,
         writes: usize,
         /// How many more opens fail, and how many were tried.
         refuse: usize,
@@ -445,9 +628,16 @@ mod tests {
                 headphones.writes += 1;
                 headphones.mode = bytes[9];
                 headphones.push(Some(packet([6, 129], &[])));
+            } else if bytes[5..7] == SET_EQUALIZER {
+                headphones.writes += 1;
+                if !headphones.stubborn {
+                    headphones.equalizer = bytes[9..19].try_into().unwrap();
+                }
+                headphones.push(Some(packet(SET_EQUALIZER, &[])));
             } else {
                 let mut body = [0; 60];
                 body[35] = headphones.mode;
+                body[2..12].copy_from_slice(&headphones.equalizer);
                 headphones.push(Some(packet(STATE, &body)));
             }
             Box::pin(async { Ok(()) })
@@ -575,6 +765,94 @@ mod tests {
         assert_eq!(state.opens, state.closes, "every channel is closed");
     }
 
+    /// The examples in the OpenSCQ30 tests: a custom curve and two presets.
+    #[test]
+    fn equalizer_changes_match_recorded_packets() {
+        let sent = |target| {
+            let setting = Setting::for_target(target).unwrap();
+            command(SET_EQUALIZER, &setting.encode())
+        };
+        assert_eq!(
+            sent(EqualizerTarget::Curve([-60, 60, 23, 40, 22, 60, -4, 16])),
+            [
+                0x08, 0xee, 0, 0, 0, 0x02, 0x81, 0x14, 0, 0xfe, 0xfe, 0x3c, 0xb4, 0x8f, 0xa0, 0x8e,
+                0xb4, 0x74, 0x88, 0xe6
+            ]
+        );
+        assert_eq!(
+            sent(EqualizerTarget::Preset(0)),
+            [
+                0x08, 0xee, 0, 0, 0, 0x02, 0x81, 0x14, 0, 0, 0, 0x78, 0x78, 0x78, 0x78, 0x78, 0x78,
+                0x78, 0x78, 0x4d
+            ]
+        );
+        assert_eq!(presets::NAMES[21], "Treble Reducer");
+        assert_eq!(
+            sent(EqualizerTarget::Preset(21)),
+            [
+                0x08, 0xee, 0, 0, 0, 0x02, 0x81, 0x14, 0, 0x15, 0, 0x78, 0x78, 0x78, 0x64, 0x5a,
+                0x50, 0x50, 0x3c, 0xa4
+            ]
+        );
+    }
+
+    #[test]
+    fn the_equalizer_is_read_changed_and_confirmed_on_the_noise_channel() {
+        let headphones = Shared::default();
+        let state = headphones.0.clone();
+        {
+            let mut headphones = state.lock().unwrap();
+            headphones.name = "Soundcore Life Q30";
+            headphones.equalizer = [0xfe, 0xfe, 60, 180, 143, 160, 142, 180, 116, 136];
+        }
+        let (handle, driving) = crate::open_classic(
+            std::sync::Arc::new(headphones),
+            "q30".into(),
+            std::sync::Arc::new(Still),
+            std::time::Duration::from_secs(5),
+        );
+        let script = async {
+            handle.noise(None).await.unwrap();
+            let features = handle.state().capabilities.features;
+            assert!(features.contains(&Feature::Equalizer));
+            let own = [-60, 60, 23, 40, 22, 60, -4, 16];
+            let read = handle.equalizer(None).await.unwrap();
+            assert_eq!(read.current, None, "the user's own curve");
+            assert_eq!(read.curve.unwrap().gains, own);
+
+            let preset = EqualizerTarget::Preset(2);
+            let set = handle.equalizer(Some(preset)).await.unwrap();
+            assert_eq!(
+                set.presets[usize::from(set.current.unwrap())],
+                "Bass Booster"
+            );
+            assert_eq!(set.curve.unwrap().gains, [40, 30, 10, 0, 0, 0, 0, 0]);
+            assert_eq!(state.lock().unwrap().writes, 1);
+            handle.equalizer(Some(preset)).await.unwrap();
+            assert_eq!(state.lock().unwrap().writes, 1, "already active");
+
+            let curve = EqualizerTarget::Curve(own);
+            assert_eq!(handle.equalizer(Some(curve)).await.unwrap(), read);
+
+            // Refused before anything is sent, and the channel stays.
+            let mut loud = own;
+            loud[3] = 61;
+            for target in [EqualizerTarget::Curve(loud), EqualizerTarget::Preset(22)] {
+                let error = handle.equalizer(Some(target)).await.unwrap_err();
+                assert_eq!(error.kind, ErrorKind::InvalidInput);
+            }
+            assert_eq!(state.lock().unwrap().writes, 2);
+            assert_eq!(state.lock().unwrap().opens, 1);
+            assert!(handle.state().noise.is_some());
+
+            state.lock().unwrap().stubborn = true;
+            let error = handle.equalizer(Some(preset)).await.unwrap_err();
+            assert!(error.to_string().contains("did not confirm"), "{error}");
+            handle.close();
+        };
+        crate::testing::block_on(futures_util::future::join(driving, script));
+    }
+
     #[test]
     fn an_open_channel_to_a_read_only_model_never_takes_a_change() {
         let headphones = Shared::default();
@@ -594,6 +872,12 @@ mod tests {
                 handle.state().noise.is_some(),
                 "the refusal changes nothing"
             );
+            let features = handle.state().capabilities.features;
+            assert!(!features.contains(&Feature::Equalizer));
+            for target in [None, Some(EqualizerTarget::Preset(2))] {
+                let error = handle.equalizer(target).await.unwrap_err();
+                assert_eq!(error.kind, ErrorKind::Unsupported);
+            }
             assert_eq!(state.lock().unwrap().closes, 0);
             handle.close();
         };

@@ -17,6 +17,7 @@ struct ContentView: View {
                 if model.scanning { ProgressView().controlSize(.small) }
                 Menu {
                     Toggle("Low Battery Alerts", isOn: $alerts)
+                    NoiseShortcutItems(model: model.noiseShortcut)
                     Divider()
                     Link("Request Device Support…", destination: Contribution.supportURL)
                     Link("Device Compatibility…", destination: Contribution.matrixURL)
@@ -34,6 +35,7 @@ struct ContentView: View {
             .padding(.horizontal, 14)
             .padding(.top, 10)
             .padding(.bottom, 4)
+            NoiseShortcutRow(model: model.noiseShortcut)
             devices
             if let message = model.message ?? audio.message {
                 Text(message)

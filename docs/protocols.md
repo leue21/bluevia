@@ -222,7 +222,7 @@ requests state (01 01), checks the frame length and additive checksum, and
 reads byte 35 of the state payload (0 ANC, 1 transparency, 2 off). Other
 values remain unknown. The CLI closes the channel after the request. BlueBud
 keeps it open and reads the state again after a mode-update packet (06 01, from
-OpenSCQ30; not yet seen on hardware). If the channel drops or is refused, the
+OpenSCQ30). If the channel drops or is refused, the
 mode is unknown until it is open again. BlueBud retries after 3 s, doubling the
 pause up to 60 s. The driver omits personal settings and serial data from the result. Only the Q30 enables writes. Bluevia reads
 the four sound-mode bytes, changes the first byte, sends the block once
@@ -237,6 +237,21 @@ After noise cancellation was enabled with the physical button, a second
 read returned mode 0 (ANC). Switching to transparency returned mode 1.
 Bluevia then set Off, ANC and Transparency in sequence. Each state read
 confirmed the requested mode. A separate connection confirmed Transparency.
+On 2027-01-02 the user confirmed that BlueBud follows the button on the headphones.
+
+### Life Q30 equalizer
+
+Bytes 2 to 11 of the state payload hold the equalizer: a little-endian preset number
+(0 to 21, or `FEFE` for the user's own curve) and eight bands from 100 Hz to 12.8 kHz.
+A band byte is the gain in tenths of a dB plus 120. Command `02 81` writes the same ten
+bytes. A preset is sent together with its gains, as the headphones do not fill them in.
+Bluevia limits own curves to ±6 dB, skips a setting that is already active, writes once and
+compares a fresh state reply after 350 ms. Only the Q30 offers it.
+
+The layout, the example packets in the tests and the preset table come from the references
+below. On 2027-01-02 the user confirmed reading, presets and own curves in BlueBud on a
+Life Q30 (firmware not recorded). HearID, which has its own curve, is left as it is; its
+effect together with these settings is unknown.
 
 Protocol references include [PairFree's Soundcore notes](https://github.com/Omega-Destroyer/PairFree/blob/401e3771548fe5b93657216fcc9e1f4c8ab21d5d/docs/soundcore/PROTOCOL.md)
 and [OpenSCQ30](https://github.com/Oppzippy/OpenSCQ30).

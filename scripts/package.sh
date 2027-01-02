@@ -14,6 +14,8 @@ VERSION=$(cargo pkgid -p bluevia-cli | sed 's/.*[#@]//')
 NAME="bluevia-$VERSION-$TARGET"
 STAGE="$OUT/$NAME"
 
+# Smaller binaries; too slow for everyday release builds.
+export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 cargo build --release --locked -p bluevia-cli --target "$TARGET"
 
 rm -rf "$STAGE"

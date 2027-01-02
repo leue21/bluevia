@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/leue21/bluevia/main/install.sh | sh
 
 The installer verifies the archive against the release's `SHA256SUMS`. It needs
 `curl`, `tar`, and `sha256sum` or `shasum`. Add `~/.local/bin` to `PATH` if needed.
-To pin a version, download [install.sh](install.sh) and run `sh install.sh v0.5.0`.
+To pin a version, download [install.sh](install.sh) and run `sh install.sh v0.6.0`.
 [Release archives](https://github.com/leue21/bluevia/releases/latest) are also
 available for manual installation.
 
@@ -121,7 +121,7 @@ support](CONTRIBUTING.md) even if only one feature works. Nothing uploads automa
 | Other OnePlus / OPPO earbuds | OPO protocol driver | Compatibility unverified; sharing a brand does not establish protocol support |
 | BLE Battery Service (`180f`) | Battery level | Generic driver; requires an exposed Battery Service |
 | Classic Bluetooth audio on macOS (v0.4.0+) | Connection and cached battery readings, including individual earbuds and case when available | Selected by cached audio services. Sony and OPO controls take priority. |
-| **Soundcore Life Q30** | Battery, cancellation, transparency and off on macOS | Verified mode changes and readback over Bluetooth Classic. |
+| **Soundcore Life Q30** | Battery, cancellation, transparency, off and equalizer (BlueBud) on macOS | Mode changes, the button on the headphones and the equalizer confirmed over Bluetooth Classic. |
 | **X08** | Connection and single battery level on macOS | Single level tested in v0.3.0. Now recognized by the generic headset driver. |
 | **Sony WH-1000XM5** | Battery and current noise-control status over Classic Bluetooth RFCOMM | Status read successfully in BlueBud on macOS (firmware 2.5.1); controls confirmed by the user. Resolved connection investigation: [issue #1](https://github.com/leue21/bluevia/issues/1) |
 
@@ -155,6 +155,10 @@ noise controls are enabled. See the [investigation status](docs/protocols.md#ugr
 BlueBud shows live battery levels and noise mode in the menu bar, with controls
 for noise cancellation, transparency, and off. It uses the same drivers as the
 CLI through UniFFI and SwiftUI.
+
+Switch noise modes from any app with your own keyboard shortcut, or use BlueBud's
+actions in Apple's Shortcuts. On the Soundcore Life Q30, choose an equalizer preset
+or set your own curve. See the [BlueBud guide](apps/macos/README.md).
 
 Build from source with macOS 14+, the pinned Rust toolchain, and Xcode or the
 Command Line Tools. See the [BlueBud build guide](apps/macos/README.md).

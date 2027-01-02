@@ -10,7 +10,9 @@
 use crate::Context;
 use crate::classic::{self, ClassicDriver};
 use crate::drivers::opo::{self, OpoDriver};
-use crate::feature::{BatteryStatus, Feature, GestureTable, NoiseMode, NoiseStatus};
+use crate::feature::{
+    BatteryStatus, EqualizerStatus, EqualizerTarget, Feature, GestureTable, NoiseMode, NoiseStatus,
+};
 use crate::runner::{self, Answer, Job, Notice, Query};
 use crate::state::{Connection as Link, DeviceState, Shared, Subscription};
 use crate::time::{Timer, bounded};
@@ -72,9 +74,10 @@ impl DeviceHandle {
         }
     }
 
-    pub async fn equalizer(&self, target: Option<u8>) -> Result<(u8, &'static [&'static str])> {
+    /// Reads the equalizer, or sets `target` and confirms it.
+    pub async fn equalizer(&self, target: Option<EqualizerTarget>) -> Result<EqualizerStatus> {
         match self.ask(Query::Equalizer(target)).await? {
-            Answer::Equalizer { current, presets } => Ok((current, presets)),
+            Answer::Equalizer(status) => Ok(status),
             _ => Err(mismatch()),
         }
     }
