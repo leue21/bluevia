@@ -1,5 +1,8 @@
-import BlueviaFFI
 import SwiftUI
+// Not the whole module: its State clashes with SwiftUI's.
+import struct BlueviaFFI.DeviceEntry
+import struct BlueviaFFI.Equalizer
+import struct BlueviaFFI.EqualizerCurve
 
 /// The user's own equalizer curve for each device. Headphones hold a single curve, so a
 /// preset replaces it there; this copy brings it back.
@@ -31,9 +34,16 @@ struct CurveEqualizer: View {
     @ObservedObject var session: DeviceSession
     let equalizer: Equalizer
     let curve: EqualizerCurve
-    @State var adjusting = false
+    @State private var adjusting: Bool
     /// The gains while a slider moves.
     @State private var draft: [Int16]?
+
+    init(session: DeviceSession, equalizer: Equalizer, curve: EqualizerCurve, adjusting: Bool = false) {
+        self.session = session
+        self.equalizer = equalizer
+        self.curve = curve
+        _adjusting = State(initialValue: adjusting)
+    }
 
     private enum Choice: Hashable {
         case custom

@@ -115,7 +115,6 @@ final class DeviceSessionTests: XCTestCase {
         XCTAssertEqual(BandSlider.gain(at: -50, limit: 60), 60)
         XCTAssertEqual(BandSlider.gain(at: 500, limit: 60), -60)
         XCTAssertEqual(BandSlider.gain(at: 30, limit: 60) % BandSlider.step, 0)
-        XCTAssertEqual([100, 1600, 12800].map(BandSlider.label(hertz:)).count, 3)
         XCTAssertEqual(BandSlider.label(hertz: 800), "800")
     }
 
